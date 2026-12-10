@@ -15,17 +15,21 @@ Documentation: https://deepseek-harness.github.io/deepseek-harness/
 
 ## Agent directory
 
-Profiles live under `$DSH_HOME/profiles/<name>/`; inspect the selected DSH installation for its active home and profile instead of assuming a particular account path. An installed profile holds dependencies and its `dsh.profile.bundles` roster. Keep package source and its build outside that mutable profile, then install or link the package into a profile for integration checks. `dsh plugin --profile <name> add <package-path>` installs a local bundle into that profile; inspect its resulting roster before booting.
+Profiles live under `$DSH_HOME/profiles/<name>/`; inspect the selected DSH installation for its active home and profile instead of assuming a particular account path. An installed profile holds dependencies and its `dsh.profile.bundles` roster. Keep package source and its build outside that mutable profile, then install or link the package into a profile for integration checks.
+
+Install a bundle by adding the package to the profile and selecting it in `dsh.profile.bundles`, using whichever mechanism the client provides for profile package management; the CLI form is `dsh plugin --profile <name> add <spec>`, which forwards its remaining arguments to pnpm in the profile directory rather than implementing installation itself. Confirm the resulting dependency spec and roster before booting. Inspect the installation result for its applied stage and warnings, and inspect the mounted tree to confirm the rows actually loaded; a dependency present in `package.json` does not by itself prove its configuration layer was contributed or mounted.
 
 ## Project configuration
 
-A local `cordis.yml` or `cordis.patch.yml` can mount a development plugin through a patch supplied to `dsh web --patch`. A patch contributes configuration while module paths still resolve from the profile's loader context, so use a verified absolute path for a local TypeScript entry. For a distributed bundle, ship the patch inside the package and refer to the built package entry by its package specifier. Inspect the composed configuration with `dsh --profile <name> --dump-config` before booting the profile. A local development patch uses an `insert` row with a stable `id` and an absolute source path as `name`; a distributed bundle row uses the installed package name.
+A local `cordis.yml` or `cordis.patch.yml` can mount a development plugin through a patch supplied to `dsh web --patch`. A patch contributes configuration, and an inserted row's `name` is anchored beside its own patch file rather than resolved from the profile's loader context: the launcher rewrites any absolute or `./`/`../`-relative `name` into a `file://` URL against that patch's directory before the rows mount. Prefer a path relative to the patch for portability; a bare package specifier resolves from the profile's installed dependencies. For a distributed bundle, ship the patch inside the package and refer to the built package entry by its package specifier. Inspect the composed configuration with `dsh --profile <name> --dump-config` before booting the profile. A local development patch uses an `insert` row with a stable `id` and a patch-relative source path as `name`; a distributed bundle row uses the installed package name.
 
 ## Package configurations
 
 ### Install a checkout or distributed bundle
 
-Build the checkout and its imported runtime packages, then run `dsh plugin --profile <name> add /absolute/path/to/package`. The profile's pnpm installation links the checkout. The checkout keeps its own dependency tree; resolve host-shared packages through compatible peers and use development dependencies for type checking. Inspect the profile's `dsh.profile.bundles` list, run `dsh --profile <name> --dump-config`, and boot the profile to check loading. A package without `dsh.bundle` installs as a dependency but adds no configuration layer.
+Build the checkout and its imported runtime packages, then add it to the profile: `dsh plugin --profile <name> add /absolute/path/to/package`. A local directory is recorded as a `link:` dependency and symlinked into the profile's `node_modules`, so the checkout stays in place and its own dependency tree remains authoritative; resolve host-shared packages through compatible peers and use development dependencies for type checking. Because the directory is linked rather than copied, every path inside the checkout — including directories the package does not publish — enters module resolution scope. A profile manager that validates before installing refuses a target declaring no `dsh.bundle` with a `not-a-bundle` problem; the pnpm forwarder installs such a package as a dependency that contributes no configuration layer, and a profile manager lists it as a `not-bundle` problem only while it is selected. Inspect the profile's `dsh.profile.bundles` list, run `dsh --profile <name> --dump-config`, and boot the profile to check loading.
+
+An installed plugin is also gated on version compatibility: installation compares the package's declared DSH peer ranges against the runtime version, and refuses a mismatch until an exact-version exemption covering that package version and DSH version is recorded. Inspect the runtime version and the package's declared peers before installing, and add an exemption only for a specific acknowledged pair rather than widening a range.
 
 For npm distribution, ship the built entry and patch in the tarball and run `dsh plugin --profile <name> add <package-name>@<version>`. For a Git source, run `dsh plugin --profile <name> add github:owner/repo#<commit>`. Git installation fetches source, so its `prepare` script must build the shipped entry without relying on a sibling checkout. With pnpm 10 or later, allow that package's build in the profile's `pnpm-workspace.yaml` before retrying a rejected Git install:
 
@@ -34,11 +38,11 @@ allowBuilds:
   <package-name>: true
 ```
 
-Use the exact package key reported by pnpm. A prebuilt npm package or tarball needs no install-time build allowance. Inspect the packed files and composed profile, then boot the profile. Run `dsh plugin --profile <name> remove <package-name>` to remove the installed dependency and bundle layer.
+Use the exact package key reported by pnpm. A package declaring an empty `bin` field produces a benign "must have a non-empty bin field to get bin linked" warning when linked, which a configuration-only bundle does not need to resolve. A prebuilt npm package or tarball needs no install-time build allowance. Inspect the packed files and composed profile, then boot the profile. Run `dsh plugin --profile <name> remove <package-name>` to remove the installed dependency and bundle layer.
 
 ### Package layout
 
-Use `src/dsh/index.ts` as the source entry point for the DSH host plugin. Build it to `dist/dsh/index.js` for installation; point `main` and `exports["."]` at that built entry. Import the local core through `../index.js` and the selected component implementation through its package root export; keep DSH registration in `src/dsh/`. In a union package, Pi loads a separate `src/pi/index.ts` entry through `pi.extensions`; the DSH entry keeps its named function-plugin exports. A browser module belongs under `src/client/` and needs its own built `./client` export in DSH's lazy CJS client-module format. Use [Harness package development](../package-development.md) for the union layout and manifest fragment. Verify that the selected DSH version's client loader accepts the produced bundle before publishing.
+Use `src/dsh/index.ts` as the source entry point for the DSH host plugin. Build it to `dist/dsh/index.js` for installation; point `main` and `exports["."]` at that built entry. Import the local core through `../index.js` and the selected component implementation through its package root export; keep DSH registration in `src/dsh/`. A bundle need not be a plugin: a configuration-only bundle contributes rows through its `dsh.bundle.patch` and exposes no plugin entry, so it omits `main`, `exports["."]`, and any built output, and declares `dsh.bundle` without a mountable `name` target of its own. In a union package, Pi loads a separate `src/pi/index.ts` entry through `pi.extensions`; the DSH entry keeps its named function-plugin exports. A browser module belongs under `src/client/` and needs its own built `./client` export in DSH's lazy CJS client-module format. Use [Harness package development](../package-development.md) for the union layout and manifest fragment. Verify that the selected DSH version's client loader accepts the produced bundle before publishing.
 
 ```text
 packages/<package-name>/
@@ -122,6 +126,30 @@ For a published bundle, use a stable plugin row ID and the installed package nam
 ```
 
 Bundle patches are applied in profile roster order, followed by the profile patch, the home patch, and command-line overlays. A later patch can replace the row's entire `config` value, so a patch that overrides a row must supply every required config key. Verify the composed result with `--dump-config`.
+
+Patch rows compose over an empty root, and the rules below decide whether two layers cooperate or corrupt each other:
+
+- **Address an existing row by `id`; never re-insert an id another layer owns.** A patch carrying an `id` and no `insert` targets that row. Supplied fields replace the row's fields, and `config` is replaced wholesale rather than merged, so restate every field the row needs. A truthy `name` asserts the targeted plugin's name instead of renaming it, and a mismatch is warned about and skipped.
+- **An `insert` without an `id` performs no collision check.** It appends unconditionally and warns about nothing, so a second layer inserting a row id an earlier layer already inserted yields duplicate ids whose earlier instance becomes unaddressable by id. A bundle contributing a second instance of a plugin another bundle already mounts needs a unique row id *and*, where the plugin registers a runtime identity by name, a unique configured name; otherwise composition succeeds and the plugin fails later, at mount.
+- A non-insert patch without a nonempty `id`, and a target matching no row, is warned about and skipped. Check the composed output for warnings rather than assuming a patch applied.
+- **Row order carries no load semantics.** Activation is driven by service availability, so declare ordering through `inject` instead of relying on position.
+
+A row carries `id`, `name`, optional `config`, and the optional modifiers `disabled`, `inject`, `intercept`, and `isolate`. A group row (`group: true` with the group plugin as `name`) makes `config` a nested entry list that id-targeted patches can insert into; an include row loads a literal YAML or JSON entry list from a configured path. `disabled` accepts a boolean, null, or an expression evaluated against the loader context at every mount decision.
+
+`!!js` expressions (written `!!js`, never `!js`) resolve inside `config` against the plugin's context after that row's declared injections activate, while every other row field stays literal. Parse them through the include package's exported entry-list schema, which extends the JSON schema with the expression type; a plain YAML load raises an unknown-tag error on them. An expression round-trips as an expression node rather than a resolved value, so inspect the node's own field when reading a composed tree. The anchor available to `config` expressions is the mounting patch file's directory, which makes `createRequire` a reliable way to locate a package's own asset directory:
+
+```yaml
+- insert:
+    - id: <unique-row-id>
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: <unique-provider-name>
+        includeDefaultRoots: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('<package-name>/package.json')), 'skills')
+```
+
+A skill provider registers itself under its configured provider name, and the registry rejects a second provider claiming a name already in scope, so a bundle contributing skills needs both a unique row id and a unique `providerName`.
 
 For a union package, use the combined manifest fragment in [Harness package development](../package-development.md): `pi.extensions` points at `./src/pi/index.ts`, and DSH's root export points at `./dist/dsh/index.js` built from `src/dsh/index.ts`. Include source, build output, patch, and Pi resources in `files`; do not apply Pi's `"*"` host peer rule to DSH host peers. Inspect the package manager's dry-run pack file list and confirm each manifest path exists before publishing.
 

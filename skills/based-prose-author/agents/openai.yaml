@@ -1,0 +1,4 @@
+interface:
+  display_name: "Based Prose Author"
+  short_description: "Apply the base communication style"
+  default_prompt: "Use $based-prose-author to write this content in the base communication style."

@@ -13,4 +13,4 @@ npm view @agent-native/core dist-tags --json
 npm view @agent-native/core@<core-version> engines --json
 ```
 
-Keep the generated Core pin. For later changes, use the target release's [upgrade procedure](https://www.agent-native.com/docs/versioning-and-stability/) and inspect its preview and migration notes. An upgrade changes framework packages and scaffold skills; use [template sync](https://www.agent-native.com/docs/syncing-template-changes/) to review and merge newer first-party template files. Continue application work with the documentation bundled with the installed Core version.
+Keep the generated Core pin. For later changes, use the target release's [upgrade procedure](https://www.agent-native.com/docs/versioning-and-stability/) and inspect its preview and upgrade notes. An upgrade changes framework packages and scaffold skills; use [template sync](https://www.agent-native.com/docs/syncing-template-changes/) to review and merge newer first-party template files. Continue application work with the documentation bundled with the installed Core version.

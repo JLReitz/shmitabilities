@@ -219,7 +219,7 @@ Add the optional CLI mapping only when `src/cli.ts` exists:
 }
 ```
 
-An installable CLI file needs a Node shebang and executable packaging behavior verified against the selected build tool and package manager. Import consumers use the component package root export. The stock capability uses a public `./core` subpath for its core API while its root export loads DSH. Do not require private `src/` paths. Inspect the published file list and install each package alone to verify its declared exports and dependencies.
+An installable CLI file needs a Node shebang and executable packaging behavior verified against the selected build tool and package manager. Import consumers use the component package root export. The stock capability uses a public `./core` subpath for its core API while its root export loads DSH. Do not require private `src/` paths. Inspect the published file list and install each package alone to verify its declared exports and dependencies. Validate manifest paths and packaged contents through the packed or installed artifact. Do not reproduce manifest fields or expected source file lists in unit tests.
 
 ## Mock reader
 

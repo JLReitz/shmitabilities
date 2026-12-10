@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "shmitty-knowledge": {
+      "type": "stdio",
+      "command": "python3",
+      "args": [
+        "-I",
+        "bin/python-bootstrap.py",
+        "knowledge-cli",
+        "mcp"
+      ],
+      "env_vars": [
+        "SHMIT_KNOWLEDGE_ROOT"
+      ],
+      "cwd": "."
+    }
+  }
+}

@@ -105,6 +105,8 @@ export function validateProviderUrl(baseUrl: string, config: LlamaConfig): void
  * Connect to an existing router or start one and verify its model inventory.
  *
  * @remarks
+ * For local startup, supply a llama.cpp 1.x server with `--models-preset` support.
+ * For attachment, the running server must report the model ID in `GET /models`.
  * A started router remains active after this call and after the client exits.
  *
  * @param modelId - Exact model ID required in the router inventory.

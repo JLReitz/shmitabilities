@@ -6,4 +6,4 @@
 4. Close an evidence task after its results are posted to the spike. Close the spike after all of its linked evidence tasks are complete and its answer meets the acceptance criteria.
 5. End the session with the claimed item closed or updated with its state, evidence, blocker, and next action.
 
-Use the `based-document-author` skill when writing titles, descriptions, notes, comments, and decisions. Run `bd prime` for the installed command reference.
+Run `bd prime` for the installed command reference.

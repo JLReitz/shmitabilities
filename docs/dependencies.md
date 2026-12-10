@@ -7,20 +7,18 @@ transitive dependencies and versions.
 
 ## npm package manifests
 
-Run this command from the repository root. It reads the root package and package manifests in the
-current and target locations, including native package manifests. An empty group means the
-manifest declares no dependency in that group.
+Run this command from the repository root. It reads the root package and each capability package
+manifest, including nested native package manifests. An empty group means the manifest declares no
+dependency in that group.
 
 ```bash
 python3 - <<'PY'
 import json
 from pathlib import Path
 
-roots = (Path('extensions'), Path('packages'))
 paths = [Path('package.json')]
-for root in roots:
-    paths.extend(sorted(root.glob('*/package.json')))
-    paths.extend(sorted(root.glob('*/native/package.json')))
+paths.extend(sorted(Path('packages').glob('*/package.json')))
+paths.extend(sorted(Path('packages').glob('*/native/package.json')))
 groups = ('dependencies', 'devDependencies', 'peerDependencies',
           'optionalDependencies', 'bundledDependencies', 'bundleDependencies')
 for path in paths:
@@ -45,8 +43,7 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 paths = [Path('package.json')]
-for root in (Path('extensions'), Path('packages')):
-    paths.extend(sorted(root.glob('*/package.json')))
+paths.extend(sorted(Path('packages').glob('*/package.json')))
 for path in paths:
     data = json.loads(path.read_text())
     fields = {key: data.get(key) for key in ('scripts', 'engines', 'pi', 'dsh', 'files')}
@@ -68,10 +65,36 @@ dsh --profile <profile> --dump-config
 
 Grant Pi project trust before checking the skill catalog. In the DSH config dump, find the
 `shmitabilities-skills` row and its `customSkillDirs` path, then check the skill catalog in a
-session. This root bundle selects no capability packages. Install each selected capability as
-described below.
+session. The root bundle supplies both based and Shmitty skills and adds the Shmitty `bin/`
+directory to PATH in Pi and DSH. Install `packages/shmitty-system` by itself when only
+the Shmitty package is wanted.
 
 ## Shared Node packages
+
+### Shmitty System hook development
+
+`packages/shmitty-system/package.json` declares TypeScript, Node.js types, dprint,
+`@dprint/typescript`, and Vitest for filesystem-context hook development. Install its development
+dependencies and run its checks from the package directory:
+
+```bash
+npm install
+npm run format:check
+npm run typecheck
+npm run typecheck:test
+npm test
+npm run build
+npm pack --dry-run --json
+```
+
+The package also requires Git at runtime for project-root and worktree inspection. Pi supplies
+`@earendil-works/pi-coding-agent`. DSH supplies `@deepseek-ai/cordis`,
+`@deepseek-ai/dsh-agent`, `@deepseek-ai/dsh-session`, `@deepseek-ai/dsh-system-prompt`, and
+`@deepseek-ai/dsh-working-directory`. The manifest declares these host APIs as optional peers and
+development dependencies. Validate each adapter against the selected installed client version
+because lifecycle event and context-injection APIs can change between releases.
+
+### Other shared packages
 
 `packages/shmit-core` and `packages/llamas-and-shmit` use Node.js, npm, TypeScript, dprint,
 `@dprint/typescript`, and Vitest. `shmit-core` supplies TOML parsing. `llamas-and-shmit` imports that package and declares
@@ -117,22 +140,23 @@ Install from a checkout that retains the sibling package layout described in the
 
 ### Local model routing dependencies
 
-`llamas-and-shmit` requires a Linux or WSL runtime host, `llama-server` with native
-`--models-preset` router support and a `/models` inventory, and GGUF model files. The runtime
-host maintains the executable and model files. The package does not install or update them.
+`llamas-and-shmit` targets llama.cpp 1.x on Linux or WSL, with v1.0.0 as its
+compatibility baseline. The host supplies GGUF model files and `llama-server` with
+native `--models-preset` support and a `/models` inventory.
 
-Install llama.cpp through the host's package-management procedure or its
-[Build guide](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
-Select an executable build with the required compute backend. Verify the selected executable
-before configuring the package:
+Install llama.cpp through the host's package-management procedure or the
+[v1.0.0 build guide](https://github.com/ggml-org/llama.cpp/blob/v1.0.0/docs/build.md).
+For a local build of the v1.0.0 tag, configure CMake with `-DLLAMA_BUILD_IS_DEV=OFF`
+to report the release version. Select an executable build with the required compute backend.
+Verify the selected executable before configuring the package:
 
 ```bash
 llama-server --version
 llama-server --help
 ```
 
-Check that help includes `--models-preset`, `--host`, and `--port`. If shared settings select a
-custom executable, run these checks against that executable. Create the native preset file
+Check that the version is 1.x and help includes `--models-preset`, `--host`, and `--port`.
+If shared settings select a custom executable, run these checks against it. Create the native preset file
 and client registrations described in [Local model routing](../packages/llamas-and-shmit/README.md#local-model-routing).
 After a client starts or connects to the router, inspect its reported inventory:
 
@@ -144,63 +168,41 @@ Use the configured port in this command. Confirm the selected native client mode
 in the response. A valid inventory verifies the router connection; model generation also
 requires a readable GGUF and sufficient compute resources.
 
-## Rust crate manifest
+## Manual installation
 
-Read each package's active Rust declarations and lockfile before changing a native boundary.
+### Shmitty Python CLI tooling
+
+The packaged `knowledge-cli` command requires CPython 3.12 on Linux x86-64. The
+package contains the matching Python dependencies. Pi and DSH add the package `bin/` directory to
+`PATH`; Codex starts the inherited `python3` in isolated mode through the packaged bootstrap.
 
 ```bash
-python3 - <<'PY'
-import tomllib
-from pathlib import Path
-for root in (Path('extensions'), Path('packages')):
-    paths = [*root.glob('*/Cargo.toml'), *root.glob('*/native/Cargo.toml')]
-    for path in sorted(paths):
-        data = tomllib.loads(path.read_text())
-        for group in ('dependencies', 'build-dependencies', 'dev-dependencies'):
-            print(f'{path} [{group}]')
-            for name, spec in sorted(data.get(group, {}).items()):
-                print(f'  {name}: {spec}')
-PY
+python3 --version
 ```
 
-The current nested install script invokes Cargo to fetch the locked graph and build the N-API
-module. It may also install an optional local LSP helper. Inspect
-`extensions/pi-files-and-shmit/scripts/postinstall.cjs` for the current commands, version, fallback,
-and opt-out environment variable.
+Verify the command launcher:
 
-## Manual installation
+```bash
+packages/shmitty-system/bin/knowledge-cli --help
+```
 
 ### Knowledge ontology tooling
 
-The ontology commands use the Python packages in
-`skills/shmitty-knowledge/scripts/requirements-ontology.txt`, a Java runtime,
-and the packaged HermiT OWL API JAR. Install the Python packages in the
-environment that runs `knowledge-cli`. Use JPype1 1.5.2 with Java 8.
+The ontology commands and MCP tools extend the shared
+[Shmitty Python CLI tooling](#shmitty-python-cli-tooling) with Java 8 or later. The package contains
+RDFLib 7.6.0, OWL-RL 7.6.2, JPype1 1.5.2, and the HermiT OWL API JAR. The bootstrap selects these
+artifacts before it imports application modules.
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r skills/shmitty-knowledge/scripts/requirements-ontology.txt
+java -version
 ```
 
-Activate the environment before using the `knowledge-cli` launcher, or run the
-launcher with `.venv/bin/python`.
-
-Download the [packaged HermiT JAR](https://github.com/owlcs/hermit-reasoner/wiki/HermiT-FAQ)
-to a stable local location and set `SHMIT_OWL_JAR` to its absolute path. The
-tested artifact is `org.semanticweb.hermit-packaged-1.4.6.519-SNAPSHOT.jar`
-from `https://raw.githubusercontent.com/owlcs/releases/master/HermiT/`.
-Its SHA-256 is
+The packaged HermiT artifact is `org.semanticweb.hermit-packaged-1.4.6.519-SNAPSHOT.jar`. Its
+SHA-256 is
 `420d504d163ee1ce1a0082b212308344b018cc07c02195c8bc19218753e418be`.
-Check the digest before use because the upstream artifact is labeled a snapshot.
-The runtime fails with a clear error when the JAR or Python packages are absent.
-
-```bash
-curl -fL https://raw.githubusercontent.com/owlcs/releases/master/HermiT/org.semanticweb.hermit-packaged-1.4.6.519-SNAPSHOT.jar -o .venv/hermit-packaged.jar
-sha256sum .venv/hermit-packaged.jar
-export SHMIT_OWL_JAR="$PWD/.venv/hermit-packaged.jar"
-```
-
-Compare the printed digest with the value above before running the CLI.
+The package build checks this digest because the upstream artifact is labeled a snapshot. Runtime
+startup fails when the host Python ABI or Java runtime is incompatible or when a packaged artifact
+is absent.
 
 
 1. Install a Node.js version that satisfies each package's `engines.node` declaration and

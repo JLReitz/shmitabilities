@@ -1,0 +1,13 @@
+# Perform planned work
+
+1. Read the local task tracker through the workspace or project instructions. Resolve the local task ID, title, linked external ticket ID, parent task, and repository selected for the session unit. Claim only that item.
+2. Use the linked external ticket ID as the task name. When the task has no linked external ticket, derive the task name from the kebab-case form of the local task title: lowercase, each run of characters other than `a-z` and `0-9` replaced by one hyphen, no hyphen at either end. Name the working branch with the task name. Branch a child task from its parent task branch. Otherwise, branch from the repository HEAD selected for the task.
+3. Create the worktree under `{workspace-root}/worktrees/<task-name>/` so its directory name matches the branch name. When the project root and workspace root are identical, add `/worktrees/` to `.git/info/exclude` before creating the worktree. Enter the worktree before changing task files.
+4. Complete planning in the task worktree. Obtain the user's decisions until the intended outcome and scope are confirmed, the plan covers each acceptance criterion, each criterion maps to a behavior test or a validation command, and no unresolved in-scope decision blocks implementation. As the last planning step:
+   1. Update each affected standing document to present the planned outcome.
+   2. For software work, use `based-software-dev` to map observable behaviors to tests and source or artifact conditions to validation commands. Apply the mapped tests and validation support with the standing-document updates.
+   3. Present the completed plan, applied standing-document updates, mapped tests, and mapped validations together for user confirmation.
+5. After confirmation, use `shmitty-version-control` to execute the plan and commit progress on the working branch. Revise the plan, standing documents, mapped tests, and mapped validations together when development changes a confirmed goal, observable behavior, interface, or constraint. Obtain user confirmation before continuing implementation.
+6. Complete implementation when the plan, standing documents, mapped tests, mapped validations, and production implementation satisfy the confirmed acceptance criteria.
+7. When the task is complete, rebase the working branch onto the repository HEAD and consolidate its task commits into one commit with the `shmitty-version-control` message structure. Inspect the final diff and commit before reporting completion.
+8. Update the item with its state, evidence, blockers, and next action. Use `shmitty-relay` to create the session handoff.

@@ -1,7 +1,7 @@
 {
   "name": "@jlreitz/llamas-and-shmit",
   "version": "0.1.0",
-  "description": "Shared llama.cpp router integration for Pi and DeepSeek Harness.",
+  "description": "Shared llama.cpp 1.x router integration for Pi and DeepSeek Harness.",
   "type": "module",
   "license": "MIT",
   "engines": {

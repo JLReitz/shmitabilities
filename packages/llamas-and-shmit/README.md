@@ -1,7 +1,8 @@
 # llamas-and-shmit
 
 Connect Pi and DeepSeek Harness (DSH) to one persistent, host-local llama.cpp router.
-The runtime host supplies `llama-server` and GGUF model files. Each client retains its native
+The runtime host supplies llama.cpp 1.x's `llama-server` and GGUF model files. The package
+uses the command-line and HTTP interfaces available in v1.0.0. Each client retains its native
 model registration; the package uses the selected provider and exact model ID to check the
 router's reported inventory.
 
@@ -89,6 +90,8 @@ package leaves the API path under client control, so `http://127.0.0.1:8081/v1` 
 Write a native llama.cpp preset whose section name matches the client model ID:
 
 ```ini
+version = 1
+
 [local-model]
 model = /absolute/path/to/model.gguf
 ctx-size = 8192
@@ -104,7 +107,8 @@ options and loads models on request.
 A selected model activates routing when its native provider URL addresses the configured router
 port. Other provider URLs leave their native client behavior in place.
 The package validates settings and the native URL, then probes the configured loopback port.
-An active router is compatible when its `/models` inventory contains the exact selected model ID.
+The package checks compatibility through the router's `GET /models` response. Its JSON
+`data` array must contain an entry whose `id` matches the selected model ID exactly.
 Display names may differ. Unloaded models qualify. An absent ID produces an unavailable-model
 error for that port.
 

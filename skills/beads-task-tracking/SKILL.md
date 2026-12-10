@@ -7,6 +7,10 @@ description: Use beads with the centralized shared Dolt server for durable issue
 
 Use beads from the root of the project that owns the work. Use the centralized shared Dolt server on this host.
 
+## Vocabulary
+
+- **Task document root**: The directory that contains the task-document hierarchy associated with tracked issues.
+
 ## Locate the shared server
 
 1. Search knowledge for References tagged `host-context` and `account`. Read the account and filesystem discovery computation, then run and attest it to resolve the managed agent root for this session.
@@ -37,4 +41,8 @@ Use [Model the work](references/model-the-work.md) to create issues and dependen
 
 ## Organize task documents
 
-Use `shmitty-project-manager` to organize task documents and their tracked-issue links.
+Use the task document root supplied by the governing workspace or project instructions. When those instructions do not supply one, use `{project-root}/.agents/tasks/`. Keep the task root free of Markdown files.
+
+Give each tracked issue a task directory. Nest each child issue directory directly under its parent issue directory so the directory tree matches the complete Beads parent hierarchy. Name each directory with the kebab-case form of the issue title: lowercase, each run of characters other than `a-z` and `0-9` replaced by one hyphen, no hyphen at either end.
+
+Give each task directory an `index.md` that summarizes the tracked outcome and links its documents and direct child task directories. Store long-lived task documents beside it with content names such as `idea.md`, `design.md`, or `relay.md`. Link each document needed by an issue from that issue's description.

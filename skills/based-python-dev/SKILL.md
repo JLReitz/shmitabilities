@@ -16,7 +16,7 @@ Apply the `based-software-dev` skill to Python design and implementation.
 
 - Format Python with Ruff.
 - Run `ruff format .` to write formatting changes and `ruff format --check .` to check formatting.
-- Retain Black in an existing Black-formatted project until the project approves migration to Ruff.
+- Retain Black in an existing Black-formatted project until the project adopts Ruff.
 
 ## Python compatibility
 

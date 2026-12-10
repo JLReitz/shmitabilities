@@ -1,6 +1,6 @@
 {
 	"name": "@jlreitz/shmitabilities",
-	"version": "0.0.0.69",
+	"version": "0.1.0",
 	"description": "Shared skills for Pi and DeepSeek Harness.",
 	"keywords": [
 		"pi-package",
@@ -16,20 +16,19 @@
 	"license": "MIT",
 	"files": [
 		"skills/",
+		"packages/shmitty-system/",
+		".codex-plugin/",
 		"cordis.patch.yml"
 	],
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/jlreitz/shmitabilities"
 	},
+	"exports": {
+		"./package.json": "./package.json"
+	},
 	"bin": {},
 	"bundledDependencies": [],
-	"devDependencies": {
-		"@types/node": "^20.0.0",
-		"@vitest/coverage-v8": "^1.6.1",
-		"typescript": "^5.0.0",
-		"vitest": "^1.0.0"
-	},
 	"pi": {
 		"extensions": [],
 		"skills": [

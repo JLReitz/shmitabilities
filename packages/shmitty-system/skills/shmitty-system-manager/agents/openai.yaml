@@ -1,0 +1,4 @@
+interface:
+  display_name: "Shmitty System Manager"
+  short_description: "Set up system knowledge and manage host packages"
+  default_prompt: "Use $shmitty-system-manager to set up system knowledge, resolve live host context, or manage packages."

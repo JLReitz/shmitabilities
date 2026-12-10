@@ -26,10 +26,10 @@ Language and software practices
                          └──────────┬─────────┘
                                     │ documentation and comment prose
                                     ▼
-                        ┌───────────────────────┐
-                        │ based-document-author │
-                        │                       │
-                        └───────────────────────┘
+                        ┌────────────────────┐
+                        │ based-prose-author │
+                        │                    │
+                        └────────────────────┘
 
 Agent development practices
 
@@ -40,9 +40,9 @@ Agent development practices
                         ┌─────────────┴──────────────┐
                         │ skill prose                │ bundled scripts
                         ▼                            ▼
-             ┌───────────────────────┐    ┌───────────────────┐
-             │ based-document-author │    │ based-harness-dev │
-             └───────────────────────┘    └─────────┬─────────┘
+             ┌────────────────────┐    ┌───────────────────┐
+             │ based-prose-author │    │ based-harness-dev │
+             └────────────────────┘    └─────────┬─────────┘
                                                     │ Node.js packages
                                                     ▼
                                          ┌────────────────┐
@@ -55,15 +55,15 @@ Agent development practices
                                          └────────────────────┘
 ```
 
-The arrows show skill composition and conditional reference loading. `based-document-author` is
+The arrows show skill composition and conditional reference loading. `based-prose-author` is
 the writing foundation, while `based-software-dev` contains the language-neutral software
 foundation and its object-oriented and test-development references.
 
 ## Shared foundations
 
-### `based-document-author`
+### `based-prose-author`
 
-Defines house conventions for human-facing and agent-facing prose. It selects the audience first,
+Defines the base communication style for human-facing and agent-facing prose. It selects the audience first,
 keeps each fact in one place, uses literal terminology, and gives diagrams real work instead of
 letting them loiter decoratively beside the text.
 
@@ -76,7 +76,11 @@ parenthesizes compound-condition operands, validates platform assumptions at the
 supported boundary, and makes discarded returns explicit. Its
 object-oriented reference defines function-oriented APIs over rich domain objects and documents
 polymorphic contracts separately from implementation mechanisms. Its test-development reference
-develops standing-document behaviors and mapped tests as one specification unit, with shared case
+develops authoritative documented requirements and mapped tests as one specification unit. Each
+assertion and test-double result must follow the mapped requirement or dependency contract.
+Project rules select the authoritative requirement source and its recency mechanism. Requirement
+gaps, conflicting sources, implementation differences, and unsupported checks in a changed test
+file are reported before dependent test work continues. The reference also defines shared case
 structure, a shared `tests/` location for standalone test files, and test-double organization. The
 skill requires user confirmation before production implementation, favors the simplest sufficient
 design, preserves caller-visible interfaces, and requires an external dependency to earn its chair
@@ -136,41 +140,6 @@ The practices define source-comment structure. Each project selects and configur
 validator, publication destination, and generated-output lifecycle. A project can apply the source
 contract without generating a separate documentation artifact.
 
-## Development cadence
-
-Standing documents and tests change after planning completes. The agent states each planned outcome
-in the affected standing document without its planning history and preserves the document's layout,
-style, and format. Mapped tests join those updates. The user confirms the plan, standing-document
-updates, and mapped tests before production implementation gets a turn.
-
-```text
-┌──────────┐   completed plan    ┌────────────────────────────┐
-│ Planning ├───────────────────► │ Standing documents + tests │
-└──────────┘                     └─────────────┬──────────────┘
-    ▲                                          │
-    │                                          ▼
-    │           revision             ┌───────────────────┐
-    └────────────────────────────────┤ User confirmation │
-                                     └─────────┬─────────┘
-                                               │ yes
-                                               ▼
-                                     ┌───────────────────────┐
-                                     │ Production            │
-                                     │ implementation        │
-                                     └─────────┬─────────────┘
-                                               │ passing mapped tests
-                                               ▼
-                                     ┌───────────────────┐
-                                     │ Refactor and      │
-                                     │ validate          │
-                                     └───────────────────┘
-```
-
-Each test identifies the standing document, heading, and behavior it covers unless the project
-provides a requirement identifier. When a confirmed goal, observable behavior, interface, or
-constraint changes, the agent revises the plan, standing-document behavior, and mapped tests
-together, then obtains renewed user confirmation.
-
 ## Language practices
 
 ### `based-cpp-dev`
@@ -178,8 +147,9 @@ together, then obtains renewed user confirmation.
 Applies Google C++ style with the repository's Allman-brace and naming conventions. It defines
 CMake project configuration, includes a reusable `clang-format` configuration, and adds C++17 and
 C++20 guidance, interface lifetime rules, exception boundaries, `noexcept`, platform assertions,
-GoogleTest, and GoogleMock. Its API documentation reference groups C and C++ under one Doxygen
-contract.
+GoogleTest, and GoogleMock. Its GoogleMock rules select `ON_CALL`, `EXPECT_CALL`, `Times()`, and
+`::testing::InSequence` from the documented interaction, cardinality, and order. Its API
+documentation reference groups C and C++ under one Doxygen contract.
 
 ### `based-node-dev`
 

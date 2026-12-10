@@ -1,6 +1,10 @@
 .agents/
 .beads/
 .codex-log/
+.gate-work/
 .pi/
 coverage/
 node_modules/
+__pycache__/
+.pytest_cache/
+*.py[cod]
