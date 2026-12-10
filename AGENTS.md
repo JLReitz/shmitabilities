@@ -10,7 +10,7 @@ Each capability contract has one normative owner.
 - Put exported software API contracts on the owning source declaration using the language-native API documentation format.
 - State each contract once, at the narrowest artifact that owns it.
 - Include preconditions, required order, valid inputs, ownership and lifetime, outputs, state changes, result meanings, errors, and exception behavior.
-- Do not introduce contractual requirements in standing documents, READMEs, examples, or tests. These articats MAY explain or validate a contract defined by its owning instruction or source declaration.
+- Do not introduce contractual requirements in standing documents, READMEs, examples, or tests. These artifacts MAY explain or validate a contract defined by its owning instruction or source declaration.
 - Update the owning instruction or source declaration with every change to contractual behavior.
 
 ## Agent evaluation
@@ -23,27 +23,33 @@ Write human-facing documentation as the complete design of its subject. A reader
 
 ### Contract boundary
 
-Standing docymentation describes capabilities at the component and interaction level.
+Standing documentation describes capabilities at the component and interaction level.
 
 - Show exact declarations, configuration shapes, commands, and state identifiers when they identify an entry point or a value used by the explanation.
 - Explain capability responsibilities, dependency boundaries, value flow, ordered interactions, state models, result mappings, client mechanisms, configuration compatibility, and validation.
-- Include an internal operation when its role explains externally ovservable behavior.
+- Include an internal operation when its role explains externally observable behavior.
 - Describe the effect of a contractual requirement when needed to explain an interaction. Keep the normative requirement only in its owning instruction or source declaration.
 - Omit private fields, line-by-line control flow, and implementation steps that do not explain behavior at a capability boundary.
 
 ### Organization
 
-Group documentation under `docs/` by development subject or workflow. Each top-level file or directory MUST cover a group of related capabilities rather than one capability in isolation.
+Organize standing documentation by package. The root package uses `docs/`; each package under `packages/` MUST contain its technical documentation in its own `docs/` directory. Place cross-package architecture and repository-wide procedures in the root package documentation.
 
-Use a standalone file when the group needs one document. Use a directory when the group needs supporting documents; add `index.md` at each level. Keep supporting documents within their group directory.
+Each package documentation directory MUST contain `index.md`. Maintain the root `docs/index.md` as the repository entry point with links to package documentation indexes. Group related subjects within each package; use one document per skill for skill design and responsibilities.
 
-Maintain `docs/index.md` as the repository documentation entry point. `AGENTS.md` MAY link to `docs/`; documents under `docs/` MUST NOT link to `AGENTS.md`.
+Each human-facing standing document MUST contain a table of contents linked to its sections. `AGENTS.md` MUST NOT contain a table of contents. Each directory index MUST also link its documents and child documentation directories. Update tables of contents and incoming links in the same change as document headings, contents, or locations.
+
+`AGENTS.md` MAY link to `docs/`; standing documents MUST NOT link to `AGENTS.md`.
+
+### READMEs
+
+Each package README MUST introduce its parent package and provide build, verification, and installation instructions derived from the current package manifests and tooling. Link to the package `docs/` entry point for technical design, configuration, and operating details. Maintain a table of contents in each README.
 
 ### Dependencies
 
-Maintain repository-wide dependency discovery, installation, and manual tooling instructions in `docs/dependencies.md`.
+Maintain repository-wide dependency discovery and shared installation procedures in `docs/dependencies.md`. Put package-specific dependency installation and verification in that package's `docs/dependencies.md`.
 
-A component or workflow document MUST name the dependencies that affect its behavior. Link to the exact section in `docs/dependencies.md` for installation and verification instead of duplicating those procedures.
+A component or workflow document MUST name the dependencies that affect its behavior and link to the exact dependency section for installation and verification.
 
 Derive dependency names and versions from current manifests, requirement files, lockfiles, packaged artifacts, and runtime checks. Do not copy values from stale documents.
 

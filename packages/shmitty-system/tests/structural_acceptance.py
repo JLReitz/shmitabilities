@@ -11,7 +11,7 @@ Usage:
     .venv/bin/python packages/shmitty-system/tests/structural_acceptance.py \
         --fixture /path/to/preserved-fixture \
         --baseline /path/to/validation-timing-baseline.jsonl \
-        --report docs/knowledge-validation-acceptance.md
+        --report /tmp/knowledge-validation-report.md
 
 The JSON evidence is written beside the temporary runs unless ``--output``
 selects another path. Timing is diagnostic: the gate reports baseline-relative

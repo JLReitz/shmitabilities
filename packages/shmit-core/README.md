@@ -1,20 +1,48 @@
 # shmit-core
 
-`@jlreitz/shmit-core` supplies account-scoped location and shared TOML settings
-reads to Shmitabilities capability packages.
+`@jlreitz/shmit-core` supplies account paths and shared TOML settings to Shmitabilities capability
+packages. A capability uses the parsed settings to apply its own configuration.
 
-```ts
-import {locateManagedAgentRoot, locateSharedSettingsRoot, readSharedSettings} from '@jlreitz/shmit-core';
+## Contents
 
-const agentRoot = locateManagedAgentRoot();
-const settings = await readSharedSettings();
+- [Build](#build)
+- [Verify](#verify)
+- [Install](#install)
+- [Technical documentation](#technical-documentation)
+
+## Build
+
+From `packages/shmit-core/`, use a Node.js version that satisfies `package.json`:
+
+```bash
+npm ci
+npm run build
 ```
 
-The reader returns an empty object when the shared settings file is absent.
-Each capability defines and validates the settings it uses, including defaults
-for absent values. Read and TOML parse errors reach the caller.
+The build writes JavaScript and TypeScript declarations under `dist/`.
 
-Build with `npm ci` and `npm run build` from this directory. Run `npm run format`
-to format source and `npm run format:check` to verify it. See the repository's
-`docs/packages.md` for the package boundary and `docs/dependencies.md` for
+## Verify
+
+From the package directory:
+
+```bash
+npm run format:check
+npm run typecheck
+npm test
+npm pack --dry-run --json
+```
+
+## Install
+
+Build the package before installing a local capability that imports it. From the consuming Node.js
+project, install the checkout package:
+
+```bash
+npm install /absolute/path/to/checkout/packages/shmit-core
+```
+
+## Technical documentation
+
+[Shared settings](docs/index.md) describes the exported functions, settings flow, defaults, and
+errors. [Other shared packages](../../docs/dependencies.md#other-shared-packages) contains
 dependency installation and verification.
