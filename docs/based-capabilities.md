@@ -83,7 +83,9 @@ its object-oriented and test-development references.
 
 Defines the base communication style for human-facing and agent-facing prose. It selects the
 audience first, keeps each fact in one place, uses literal terminology, and gives diagrams real work
-instead of letting them loiter decoratively beside the text.
+instead of letting them loiter decoratively beside the text. A dedicated diagram reference guides
+connected topology, spatial layout, feedback paths, and Unicode line geometry. The audience
+references select when diagrams apply; the shared reference guides drawing and revision.
 
 ### `based-software-dev`
 

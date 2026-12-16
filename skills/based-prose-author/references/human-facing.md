@@ -141,65 +141,7 @@ State testing as the behaviors and environments exercised.
 
 ## Diagrams
 
-Diagrams are expected.
-
-Where a document describes interaction between components, behavior over time, or a state machine,
-include a diagram — prose alone forces the reader to hold the whole topology in working memory,
-and they will not.
-
-Detail is the point. Label the edges — the message, the trigger, the condition, the
-direction. Show the failure path alongside the happy path.
-
-Select the diagram by the relationship:
-- A topology diagram shows component boundaries, dependencies, and ownership.
-- A sequence diagram shows messages, update cycles, deadlines, and interactions over time.
-- A state or flow diagram shows operation steps, branches, and outcomes.
-
-Place each diagram next to the prose it explains. Label ever edge with the message, trigger,
-condition, result, or handoff that crosses it. Show failure and recovery paths with the successful
-path.
-
-```
-        ┌──────────┐   1. request(payload)    ┌──────────┐
-        │  Client  │ ───────────────────────► │  Broker  │
-        └──────────┘                          └────┬─────┘
-             ▲                                     │ 2. enqueue
-             │  4b. reject(reason)                 ▼
-             │                                 ┌──────────┐
-             └──────────────────────────────── │  Worker  │
-                        4a. ack(id)            └──────────┘
-                                                    │ 3. commit
-                                                    ▼
-                                               ┌──────────┐
-                                               │  Store   │
-                                               └──────────┘
-```
-
-Every diagram includes a caption or a lead-in sentence naming what the reader should take from it,
-and every element in the diagram is named in the surrounding prose at least once.
-
-### Draw text diagrams with Unicode line art
-
-Text diagrams MUST use Unicode single-line box-drawing characters for corners, lines, tees, and
-crossings.
-
-| Character | Unicode | Use |
-|---|---|---|
-| `┌` | U+250C | Top-left corner |
-| `┐` | U+2510 | Top-right corner |
-| `└` | U+2514 | Bottom-left corner |
-| `┘` | U+2518 | Bottom-right corner |
-| `─` | U+2500 | Horizontal line |
-| `│` | U+2502 | Vertical line |
-| `├` | U+251C | Tee toward the right |
-| `┤` | U+2524 | Tee toward the left |
-| `┬` | U+252C | Tee downward |
-| `┴` | U+2534 | Tee upward |
-| `┼` | U+253C | Crossing |
-| `▲` | U+25B2 | Upward arrowhead |
-| `►` | U+25BA | Rightward arrowhead |
-| `▼` | U+25BC | Downward arrowhead |
-| `◄` | U+25C4 | Leftward arrowhead |
+Include a diagram where a document describes component interactions, behavior over time, or a state machine. Apply [Diagram composition](diagrams.md).
 
 ## Diagnostic messages
 

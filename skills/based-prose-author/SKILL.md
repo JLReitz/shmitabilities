@@ -16,6 +16,10 @@ The following conventions govern any form of written prose. Apply them while wri
 
 Where an artifact serves both audiences, write it human-facing.
 
+## Diagrams
+
+Read [Diagram composition](references/diagrams.md) when creating or revising a diagram.
+
 ## State each fact once
 
 State each fact once, at its most load-bearing point. Do not restate across a response. Do not add a summary that re-bullets what was already said in full above. Do not add parenthetical asides. Cut clarifying clauses that restate what the surrounding sentence already implies.

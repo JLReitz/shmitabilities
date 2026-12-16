@@ -28,4 +28,4 @@ Reference a skill by its exact name only. Do not link to its `SKILL.md` or inclu
 
 ## Diagrams
 
-Include a diagram only where a control-flow or data-flow relationship is the subject and prose would require the reader to hold multiple simultaneous relationships in memory. Prefer a table over a diagram. Where a diagram is warranted, keep it minimal — nodes and edges only, no decoration.
+Include a diagram where a control-flow or data-flow relationship is the subject and prose would require simultaneous relationships to be held in memory. Prefer a table for independent facts. Apply [Diagram composition](diagrams.md).
