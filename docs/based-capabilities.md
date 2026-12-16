@@ -13,6 +13,7 @@ names; selecting one does not quietly enroll the project in an unrelated workflo
 - [Composition](#composition)
 - [Shared foundations](#shared-foundations)
   - [based-prose-author](#based-prose-author)
+  - [based-diagram-author](#based-diagram-author)
   - [based-software-dev](#based-software-dev)
   - [API documentation contract](#api-documentation-contract)
 - [Language practices](#language-practices)
@@ -73,6 +74,14 @@ Agent development practices
                             └────────────────────┘
 ```
 
+Diagram work uses a separate authoring skill:
+
+```text
+┌────────────────────┐  diagram work  ┌──────────────────────┐
+│ based-prose-author ├───────────────►│ based-diagram-author │
+└────────────────────┘               └──────────────────────┘
+```
+
 The arrows show skill composition and conditional reference loading. `based-prose-author` is the
 writing foundation, while `based-software-dev` contains the language-neutral software foundation and
 its object-oriented and test-development references.
@@ -83,9 +92,20 @@ its object-oriented and test-development references.
 
 Defines the base communication style for human-facing and agent-facing prose. It selects the
 audience first, keeps each fact in one place, uses literal terminology, and gives diagrams real work
-instead of letting them loiter decoratively beside the text. A dedicated diagram reference guides
-connected topology, spatial layout, feedback paths, and Unicode line geometry. The audience
-references select when diagrams apply; the shared reference guides drawing and revision.
+instead of letting them loiter decoratively beside the text. Diagram work uses
+`based-diagram-author`.
+
+### `based-diagram-author`
+
+Creates and revises topology, sequence, flow, and state diagrams. Connected nodes show shared
+components, branches, convergence, and feedback. Spatial placement expresses relationships; fitted
+boxes and labeled paths make the mechanism readable. Unicode line art supplies text diagram borders,
+junctions, and arrowheads. Cleanup preserves topology while improving geometry, with arrowheads
+outside box borders.
+
+The skill accepts direct diagram requests and diagram work selected by `based-prose-author`.
+The audience rules in `based-prose-author` select when prose needs a diagram; `based-diagram-author`
+defines diagram composition and review.
 
 ### `based-software-dev`
 

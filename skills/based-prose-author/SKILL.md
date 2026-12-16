@@ -18,7 +18,7 @@ Where an artifact serves both audiences, write it human-facing.
 
 ## Diagrams
 
-Read [Diagram composition](references/diagrams.md) when creating or revising a diagram.
+Use `based-diagram-author` when creating or revising a diagram.
 
 ## State each fact once
 

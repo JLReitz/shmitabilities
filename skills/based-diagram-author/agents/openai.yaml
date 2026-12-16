@@ -1,0 +1,4 @@
+interface:
+  display_name: "Based Diagram Author"
+  short_description: "Draw connected mechanisms and feedback paths"
+  default_prompt: "Use $based-diagram-author to create or revise this diagram."

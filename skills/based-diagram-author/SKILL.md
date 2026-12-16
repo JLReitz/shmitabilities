@@ -1,4 +1,9 @@
-# Diagram composition
+---
+name: based-diagram-author
+description: Create and revise diagrams that explain connected mechanisms, spatial relationships, branches, and feedback. Use when drawing or tidying topology, sequence, flow, or state diagrams.
+---
+
+# Diagram authoring
 
 Show the mechanism as a connected diagram. Use placement, connections, and labels to express its relationships.
 
@@ -32,15 +37,15 @@ Show return paths with their direction and trigger conditions.
 
 Join lines to node boundaries. Mark branches and joins with junctions. Route unrelated crossing paths separately so a crossing cannot imply a connection.
 
-Label each edge with the message, input, trigger, condition, result, or handoff that crosses it. Place each label beside its own line. Put arrowheads at the receiving end; use separate labeled paths when opposite directions have different meanings.
+Label each edge with the message, input, trigger, condition, result, or handoff that crosses it. Place each label beside its own line. Keep arrowheads outside box borders at the receiving end; use separate labeled paths when opposite directions have different meanings.
 
 The review flow shares Review between the initial proposal and the revised proposal. Rework returns to Review; acceptance leads to Implement.
 
 ```text
 ┌──────┐ proposal ┌────────┐ accepted ┌───────────┐
 │ Plan ├─────────►│ Review ├─────────►│ Implement │
-└──────┘          └─┬───▲──┘          └───────────┘
-                    │   │ revised proposal
+└──────┘          └─┬──────┘          └───────────┘
+                    │   ▲ revised proposal
            revision │   │
                     ▼   │
                   ┌─────┴──┐

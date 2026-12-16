@@ -141,7 +141,7 @@ State testing as the behaviors and environments exercised.
 
 ## Diagrams
 
-Include a diagram where a document describes component interactions, behavior over time, or a state machine. Apply [Diagram composition](diagrams.md).
+Include a diagram where a document describes component interactions, behavior over time, or a state machine.
 
 ## Diagnostic messages
 
