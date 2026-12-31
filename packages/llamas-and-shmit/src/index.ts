@@ -1,9 +1,9 @@
-import { locateSharedSettingsRoot, readSharedSettings } from "@jlreitz/shmit-core";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { connect } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
+import { locateSharedSettingsRoot, readSharedSettings } from "./shmit-core.js";
 
 /** Resolved settings used by the router and client adapters. */
 export interface LlamaConfig

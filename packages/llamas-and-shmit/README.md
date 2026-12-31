@@ -13,14 +13,10 @@ router and checks the selected model against its inventory.
 
 ## Build
 
-Keep `shmit-core` beside this package: the manifest declares `file:../shmit-core`. From the
-repository root:
+From the repository root
 
 ```bash
-cd packages/shmit-core
-npm ci
-npm run build
-cd ../llamas-and-shmit
+cd packages/llamas-and-shmit
 npm ci
 npm run build
 ```
@@ -51,7 +47,7 @@ dsh --profile <profile> --dump-config
 ```
 
 The host supplies llama.cpp and GGUF model files. Follow [Local model routing
-dependencies](../../docs/dependencies.md#local-model-routing-dependencies) for installation and
+dependencies](docs/dependencies.md#local-model-routing-dependencies) for installation and
 executable verification. Configure the preset and native client provider before selecting the model.
 
 ## Technical documentation

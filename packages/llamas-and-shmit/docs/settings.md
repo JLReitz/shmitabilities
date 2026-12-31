@@ -1,6 +1,6 @@
 # Shared settings
 
-`@jlreitz/shmit-core` supplies account paths and reads shared TOML settings for capability packages.
+The internal `shmit-core` module supplies account paths and reads shared TOML settings for capability packages.
 Each capability interprets the settings that it uses.
 
 ## Contents
@@ -16,7 +16,7 @@ import {
   locateManagedAgentRoot,
   locateSharedSettingsRoot,
   readSharedSettings,
-} from '@jlreitz/shmit-core';
+} from './shmit-core.js';
 ```
 
 `locateManagedAgentRoot()` returns `${HOME}/.agents` for the current account.
@@ -50,6 +50,5 @@ another settings directory as the optional argument.
 ## Dependencies and validation
 
 The runtime uses Node.js and `smol-toml`. TypeScript emits JavaScript and declarations under
-`dist/`. The package exposes the compiled entry through its root export. See [Other shared
-packages](../../../docs/dependencies.md#other-shared-packages) for installation and verification.
-The [shmit-core](../README.md) README gives build and test commands.
+`dist/`. See [Build tools](dependencies.md#build-tools) for installation and verification.
+The [llamas-and-shmit](../README.md) README gives build and test commands.

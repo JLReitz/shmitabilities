@@ -5,8 +5,18 @@
   },
   "plugins": [
     {
-      "name": "shmitabilities",
-      "source": "./",
+      "name": "shmitty-base",
+      "source": "./packages/shmitty-base",
+      "category": "productivity"
+    },
+    {
+      "name": "beads-and-shmit",
+      "source": "./packages/beads-and-shmit",
+      "category": "productivity"
+    },
+    {
+      "name": "agent-native-and-shmit",
+      "source": "./packages/agent-native-and-shmit",
       "category": "productivity"
     },
     {

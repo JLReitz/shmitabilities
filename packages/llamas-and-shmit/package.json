@@ -35,7 +35,7 @@
     "prepare": "npm run build"
   },
   "dependencies": {
-    "@jlreitz/shmit-core": "file:../shmit-core"
+    "smol-toml": "^1.9.1"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "4.0.5-alpha.2",

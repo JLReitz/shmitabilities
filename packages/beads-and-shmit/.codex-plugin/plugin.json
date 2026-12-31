@@ -1,0 +1,8 @@
+{
+  "name": "beads-and-shmit",
+  "version": "0.1.0",
+  "description": "Project task tracking with Beads and a shared Dolt server.",
+  "skills": [
+    "./skills"
+  ]
+}

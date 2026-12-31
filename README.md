@@ -1,73 +1,100 @@
 # Shmitabilities
 
-Shmitabilities packages agent skills and client integrations. My friends call me Shmitty, so the
-package names build on that name: Shmitabilities, shmitty-system, shmit-core, and llamas-and-shmit.
+Shmitabilities gives an AI coding assistant reusable instructions for work you do often,
+from explaining a change in plain language to tracking unfinished tasks across sessions.
+
+My friends call me Shmitty, capability names build on that.
 
 ## Contents
 
+- [How agentic development works](#how-agentic-development-works)
 - [Packages](#packages)
 - [Build](#build)
-- [Verify](#verify)
 - [Install](#install)
+- [Verify](#verify)
 - [Technical documentation](#technical-documentation)
+
+## How agentic development works
+
+Imagine a reader gets stuck installing your app. You want to know which step is missing.
+You could paste the instructions into a chat. An **agent** can also open the project,
+compare the instructions with the app's files and propose a correction.
+Giving an agent a goal and letting it take steps toward that goal is **agentic development**.
+
+The **client** is the program where you make the request. It controls which files and
+tools the agent can use. A **skill** is a set of written instructions the agent can follow.
+
+Here, the skill defines best general practices and the project files supply specific facts:
+```text
+┌──────────────┐    goal     ┌──────────────┐
+│     You      ├────────────►│    Agent     │◄── writing guidance ── Skill
+│              │◄────────────┤              │◄── setup details ───── Project files
+└──────────────┘    draft    └──────────────┘
+```
 
 ## Packages
 
-| Package | Introduction |
+A **package** groups skills or adds tools to a client. Choose a package
+for the work you want the agent to do.
+
+| I want to… | Package and setup |
 |---|---|
-| `@jlreitz/shmitabilities` | Based skills in this checkout's `skills/` directory. |
-| `@jlreitz/shmitty-system` | [Shmitty system](packages/shmitty-system/README.md): workflow skills, filesystem context, and knowledge commands. |
-| `@jlreitz/shmit-core` | [shmit-core](packages/shmit-core/README.md): account paths and shared TOML settings. |
-| `@jlreitz/llamas-and-shmit` | [llamas-and-shmit](packages/llamas-and-shmit/README.md): a persistent local llama.cpp router for Pi and DSH. |
+| Give the agent consistent writing and coding practices | [shmitty-base](packages/shmitty-base/README.md) |
+| Plan work and keep project knowledge for later sessions | [shmitty-system](packages/shmitty-system/README.md) |
+| Track tasks and which ones depend on others | [beads-and-shmit](packages/beads-and-shmit/README.md) |
+| Create an Agent Native app and connect it to a client | [agent-native-and-shmit](packages/agent-native-and-shmit/README.md) |
+| Coordinate agents working in separate terminal sessions | [herdr-and-shmit](packages/herdr-and-shmit/README.md) |
+| Run a local model through llama.cpp in Pi or DeepSeek Harness | [llamas-and-shmit](packages/llamas-and-shmit/README.md) |
 
 ## Build
 
-The root package ships skill files directly. Install its npm metadata from the checkout root:
-
-```bash
-npm ci
-```
-
-Build a selected capability with the commands in its README. `llamas-and-shmit` builds after
-`shmit-core`.
-
-## Verify
-
-Inspect the root package payload:
-
-```bash
-npm pack --dry-run --json
-```
-
-The root manifest defines build and test commands only in the capability packages. Run their checks
-from their package directories.
+The client reads the skills in `shmitty-base`, `beads-and-shmit` and
+`agent-native-and-shmit` directly. These packages need no build.
+For packages that include software, follow the build instructions linked in the table.
 
 ## Install
 
-Register the root checkout for based skills in Pi or DSH:
+Open a terminal in your local copy of this repository, in the folder containing this
+README. Run **only the commands for your client**. Each example installs shmitty-base.
+
+Codex and Claude Code call an installed package a **plugin**. Add the repository as
+a **marketplace**, a catalog of available plugins, once per client. If you already
+registered it, skip the first command.
+
+**Codex**
 
 ```bash
-pi install --local /absolute/path/to/checkout
-pi list
-dsh plugin --profile <profile> add /absolute/path/to/checkout
-dsh --profile <profile> --dump-config
+codex plugin marketplace add "$PWD"
+codex plugin add shmitty-base@shmitabilities
 ```
 
-For Codex, register the checkout marketplace and install its based plugin:
+**Claude Code**
 
 ```bash
-codex plugin marketplace add /absolute/path/to/checkout
-codex plugin add shmitabilities@shmitabilities
+claude plugin marketplace add "$PWD"
+claude plugin install shmitty-base@shmitabilities
 ```
 
-For Claude Code:
+**Pi** registers the package directory for your user account.
 
 ```bash
-claude plugin marketplace add /absolute/path/to/checkout
-claude plugin install shmitabilities@shmitabilities
+pi install "$PWD/packages/shmitty-base"
 ```
+
+**DeepSeek Harness (DSH)** registers the package in a profile, a named set of
+settings. Replace `web` if you use a different profile.
+
+```bash
+dsh plugin --profile web add "$PWD/packages/shmitty-base"
+```
+
+## Verify
+
+Start a new session in your client. If you installed `shmitty-base`, look for
+`based-software-dev` in the available skills. If it is missing,
+[check the registration](docs/dependencies.md#check-your-installation).
 
 ## Technical documentation
 
-[Documentation](docs/index.md) routes package designs and workflows.
-[Dependencies](docs/dependencies.md) contains dependency discovery and manual tooling procedures.
+[Explore the documentation](docs/index.md) to see how skills reach the agent, what each
+package adds and which tools it needs.

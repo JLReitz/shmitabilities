@@ -33,9 +33,7 @@ package uses the selected provider and exact model ID to check the router's repo
 └───────────────────────────────────┘
 ```
 
-The [shared package contract](../../../docs/packages.md) defines how `shmit-core` supplies the
-managed agent root and optional settings to capability packages. This package interprets only its
-own `shmit.llamacpp` router settings.
+The internal [settings reader](settings.md) loads account settings. The router interprets its own `shmit.llamacpp` router settings.
 
 ## Contents
 
@@ -45,6 +43,7 @@ own `shmit.llamacpp` router settings.
   - [Connection and process lifecycle](#connection-and-process-lifecycle)
   - [Client interfaces](#client-interfaces)
 - [Build and validation](#build-and-validation)
+- [Dependencies](dependencies.md)
 
 ## Local model routing
 
@@ -58,7 +57,7 @@ own `shmit.llamacpp` router settings.
 | `~/.config/shmit/settings.toml` | Optional shared command, INI path, and port. |
 
 The package supports Linux and WSL runtime hosts. Install the runtime dependencies through [Local
-model routing dependencies](../../../docs/dependencies.md#local-model-routing-dependencies).
+model routing dependencies](dependencies.md#local-model-routing-dependencies).
 
 ### Settings
 
@@ -172,14 +171,9 @@ interface. The Pi entry does not load DSH, and the DSH entry does not load Pi.
 
 The package builds JavaScript and declarations under `dist/`. Its archive includes the runtime
 entries, source required by Pi, the DSH patch, and this README. Run `npm run format` to write source
-formatting and `npm run format:check` to verify it. Both packages use the same dprint configuration
-and plugin version selected by their manifests and lockfiles.
+formatting and `npm run format:check` to verify it. The build includes the settings reader in `dist/shmit-core.js`.
 
-The current local-checkout installation requires `packages/shmit-core` as a sibling because the
-capability declares a `file:../shmit-core` dependency. An archive needs a separately resolvable or
-bundled component before it can support standalone distribution.
-
-Use [Shared Node packages](../../../docs/dependencies.md#shared-node-packages) for dependency
+Use [Build tools](dependencies.md#build-tools) for dependency
 installation, build checks, package archive inspection, and client loading. Verify startup, model
 changes, an existing router, an absent model, an invalid listener, and concurrent startup. A client
 load confirms registration; a successful `/models` check confirms availability, and a completion

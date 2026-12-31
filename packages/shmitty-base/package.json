@@ -1,0 +1,41 @@
+{
+  "name": "@jlreitz/shmitty-base",
+  "version": "0.1.0",
+  "description": "Shared development, writing, and skill design practices.",
+  "keywords": [
+    "pi-package",
+    "skills",
+    "dsh"
+  ],
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "files": [
+    "skills/",
+    ".codex-plugin/",
+    ".claude-plugin/",
+    "cordis.patch.yml",
+    "docs/"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jlreitz/shmitabilities"
+  },
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "bin": {},
+  "bundledDependencies": [],
+  "pi": {
+    "extensions": [],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "bundleDependencies": []
+}

@@ -16,18 +16,16 @@ client adapters and a packaged Python runtime.
 
 ## Package selection
 
-The root package registers based skills through `pi.skills` and its DSH skill provider. Shmitty
+Each skill package registers its own Pi skills and DSH provider. Shmitty
 System registers Shmitty skills, context adapters, and its `bin/` PATH support through its own Pi
-extension and DSH patch. Install each package whose capabilities are needed. The root npm archive
-includes the Shmitty System directory; client registration still uses the selected package's
-manifest.
+extension and DSH patch. Install each package whose capabilities are needed.
 
 ## Codex and Claude Code
 
-For Codex, `.agents/plugins/marketplace.json` is the repository catalog. Its `./` and
+For Codex, `.agents/plugins/marketplace.json` is the repository catalog. Its `./packages/shmitty-base` and
 `./packages/shmitty-system` paths resolve from the checkout root. Register a checkout once with
 `codex plugin marketplace add /absolute/path/to/checkout`, then install
-`shmitabilities@shmitabilities` and `shmitty-system@shmitabilities` separately with `codex plugin
+`shmitty-base@shmitabilities` and `shmitty-system@shmitabilities` separately with `codex plugin
 add`. Codex caches each installed plugin; changing the checkout does not change an existing cached
 copy until it is refreshed or reinstalled. Codex does not append a plugin `bin/` directory to the
 shell PATH. The standalone plugin starts `python3 -I bin/python-bootstrap.py knowledge-cli mcp` from
@@ -35,13 +33,11 @@ its cached root and exposes named knowledge validation and query tools. The pack
 selected Python dependencies and HermiT JAR; the host supplies the supported Python and Java
 runtimes listed under [Knowledge ontology tooling](dependencies.md#knowledge-ontology-tooling). The
 catalog lives in Git, so another checkout can use the same registrations without recreating a
-personal marketplace file. The root npm package file list does not include this repository catalog;
-use the standalone manifests or a distribution marketplace for installed packages.
+personal marketplace file. The catalog belongs to the checkout.
+Use the standalone manifests or a distribution marketplace for installed packages.
 
-For Claude Code, `.claude-plugin/marketplace.json` is the repository catalog. The root
-`.claude-plugin/plugin.json` and `packages/shmitty-system/.claude-plugin/plugin.json` are the plugin
-manifests; each plugin discovers its own `skills/`. Register a checkout once with `claude plugin
-marketplace add /absolute/path/to/checkout`, then install `shmitabilities@shmitabilities` and
+For Claude Code, `.claude-plugin/marketplace.json` is the repository catalog. Each package has a `.claude-plugin/plugin.json` manifest and each plugin discovers its own `skills/`. Register a checkout once with `claude plugin
+marketplace add /absolute/path/to/checkout`, then install `shmitty-base@shmitabilities` and
 `shmitty-system@shmitabilities` separately with `claude plugin install`. A local directory
 marketplace reads plugins from the checkout. The `shmitty-system` manifest declares the
 `shmitty-knowledge` MCP server inline because the Codex `.mcp.json` uses Codex-only keys. Claude

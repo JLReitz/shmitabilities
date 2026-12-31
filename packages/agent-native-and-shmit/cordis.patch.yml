@@ -1,0 +1,8 @@
+- insert:
+    - id: agent-native-and-shmit-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: agent-native-and-shmit
+        includeDefaultRoots: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@jlreitz/agent-native-and-shmit/package.json')), 'skills')

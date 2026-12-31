@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ensureRouter, type LlamaConfig, loadLlamaConfig, targetsRouter, validateProviderUrl } from "../src/index.js";
 
 const settings = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
-vi.mock("@jlreitz/shmit-core", () => ({
+vi.mock("../src/shmit-core.js", () => ({
     locateSharedSettingsRoot: () => "/test/.config/shmit",
     readSharedSettings: async () => settings.value,
 }));
