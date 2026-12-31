@@ -14,6 +14,7 @@ transitive dependencies and versions.
   - [Client installation and loading](#client-installation-and-loading)
   - [Local model routing dependencies](#local-model-routing-dependencies)
 - [Shmitty System dependencies](#shmitty-system-dependencies)
+- [herdr-and-shmit dependencies](#herdr-and-shmit-dependencies)
 
 ## npm package manifests
 
@@ -160,3 +161,7 @@ readable GGUF and sufficient compute resources.
 
 [Shmitty System dependencies](../packages/shmitty-system/docs/dependencies.md) describes hook
 development, Python CLI tooling, and ontology runtime requirements.
+
+## herdr-and-shmit dependencies
+
+See [herdr-and-shmit runtime dependencies](../packages/herdr-and-shmit/docs/dependencies.md#runtime) for interactive session management.

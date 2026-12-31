@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Launch one interactive child."""
+import sys
+
+from coordination.cli import run
+from coordination.runtime import Runtime
+
+code, message = run(sys.argv[1:], sys.stdin, Runtime())
+print(message)
+sys.exit(code)

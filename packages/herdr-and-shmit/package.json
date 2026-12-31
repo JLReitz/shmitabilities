@@ -1,0 +1,40 @@
+{
+  "name": "@jlreitz/herdr-and-shmit",
+  "version": "0.1.0",
+  "description": "Coordinate interactive hc sessions and exchange reports.",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "skills",
+    "dsh"
+  ],
+  "files": [
+    "skills/*/SKILL.md",
+    "skills/*/scripts/session",
+    "skills/*/scripts/coordination/*.py",
+    "hooks/codex.json",
+    "hooks/claude.json",
+    "hooks/redirect.py",
+    "docs/",
+    "cordis.patch.yml",
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json"
+  ],
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "python3 -m unittest discover -s tests -v"
+  }
+}

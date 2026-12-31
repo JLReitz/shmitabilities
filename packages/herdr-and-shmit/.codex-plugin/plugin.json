@@ -1,0 +1,7 @@
+{
+  "name": "herdr-and-shmit",
+  "version": "0.1.0",
+  "description": "Coordinate interactive hc sessions and exchange reports.",
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json"
+}

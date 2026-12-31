@@ -17,6 +17,7 @@
 	"files": [
 		"skills/",
 		"packages/shmitty-system/",
+		"packages/herdr-and-shmit/",
 		".codex-plugin/",
 		"cordis.patch.yml"
 	],

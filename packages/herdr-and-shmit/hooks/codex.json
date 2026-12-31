@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "(?i)(spawn.*agent|agent.*spawn)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -IB \"${CLAUDE_PLUGIN_ROOT}/hooks/redirect.py\" --client codex",
+            "timeout": 90
+          }
+        ]
+      }
+    ]
+  }
+}

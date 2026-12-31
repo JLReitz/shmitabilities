@@ -13,6 +13,11 @@
       "name": "shmitty-system",
       "source": "./packages/shmitty-system",
       "category": "productivity"
+    },
+    {
+      "name": "herdr-and-shmit",
+      "source": "./packages/herdr-and-shmit",
+      "category": "productivity"
     }
   ]
 }

@@ -55,3 +55,5 @@ limits.
 
 See [Shmitty filesystem context](../packages/shmitty-system/docs/filesystem-context.md) for
 workspace and project detection through client hooks.
+
+[herdr-and-shmit](../packages/herdr-and-shmit/docs/index.md) uses live terminal ownership and client session storage. It needs no shared settings adapter.

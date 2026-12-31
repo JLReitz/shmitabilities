@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Agent|Fork)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -IB \"${CLAUDE_PLUGIN_ROOT}/hooks/redirect.py\" --client claude",
+            "timeout": 90
+          }
+        ]
+      }
+    ]
+  }
+}

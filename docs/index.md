@@ -20,3 +20,4 @@ Shmitabilities provides based skills and separate capability packages for agent 
 - [Shmit Core documentation](../packages/shmit-core/docs/index.md): shared settings and agent roots.
 - [Llamas and Shmit documentation](../packages/llamas-and-shmit/docs/index.md): local model routing
   and client integration.
+- [herdr-and-shmit](../packages/herdr-and-shmit/docs/index.md) covers interactive session management, peer messaging and launch hooks.
