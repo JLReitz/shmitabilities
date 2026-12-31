@@ -3,7 +3,7 @@
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Sequence, Tuple, Union
+from typing import Dict, Optional, Sequence, Set, Tuple, Union
 
 from shmitty_core.workspace import find_knowledge_root
 
@@ -11,6 +11,7 @@ from .document import Document
 from .errors import KnowledgeError
 from .investment import (
     Investment,
+    property_counts,
     as_datetime,
     history_inputs,
     load_policy,
@@ -70,16 +71,16 @@ def search_report(
 
 
 def connections_report(root: Path, document: str) -> str:
-    """Render authored and derived connections from one Concept."""
+    """Render source, target, origin, predicate, basis, type and shared_tags as TSV."""
     index = require_fresh_index(root)
     selected = _index_path(root, index, document)
     if index.documents[selected].document_type != "Concept":
         raise KnowledgeError(f"{root / selected}: connections apply only to Concept documents")
     requested_tags = set(index.parsed_documents[selected].tags)
-    lines = [row(("depth", "source", "target", "origin", "predicate", "basis", "type", "shared_tags"))]
+    lines = [row(("source", "target", "origin", "predicate", "basis", "type", "shared_tags"))]
     visited = set()
 
-    def walk(source: str, depth: int) -> None:
+    def walk(source: str) -> None:
         if source in visited:
             return
         visited.add(source)
@@ -91,13 +92,13 @@ def connections_report(root: Path, document: str) -> str:
                 tag for tag in index.parsed_documents[link.file].tags
                 if tag in requested_tags
             )
-            lines.append(row((depth, "/" + source, "/" + link.file,
+            lines.append(row(("/" + source, "/" + link.file,
                               link.origin, link.predicate, link.basis,
                               target.document_type, ", ".join(shared))))
             if target.document_type == "Concept":
-                walk(link.file, depth + 1)
+                walk(link.file)
 
-    walk(selected, 1)
+    walk(selected)
     return "\n".join(lines) + "\n"
 
 
@@ -148,11 +149,14 @@ def investment_report(
         row(("confidence", f"{score.confidence:.6f}")),
         row(("consistency", f"{score.consistency:.6f}")),
     ]
+    lines.extend((
+        row(("applicable", fulfilled + open_count)),
+        row(("fulfilled", fulfilled)),
+        row(("open", open_count)),
+        row(("qualifying_links", qualifying)),
+    ))
     if score.connection is not None:
         lines.extend((
-            row(("fulfilled", score.fulfilled)),
-            row(("open", score.open)),
-            row(("qualifying_links", score.qualifying_links)),
             row(("target", load_policy(root).connection_target)),
             row(("connection", f"{score.connection:.6f}")),
         ))
@@ -180,7 +184,9 @@ def verification_reports(
         as_of: Optional ISO 8601 evaluation time.
 
     Returns:
-        The concatenated TSV reports and whether every document is valid.
+        One field/value table per document in request order and whether all
+        are valid. Include document, evaluated and result before findings.
+        Errors give invalid. Warnings alone or no findings give valid.
 
     Raises:
         KnowledgeError: A document path or evaluation time is invalid.
@@ -230,7 +236,12 @@ def _stored_verification_report(
 
 
 def ontology_report(root: Path, report: str) -> str:
-    """Render one ontology report as TSV."""
+    """Render one ontology report as TSV.
+
+    Facts group authored origins by triple and leave inferred origins empty.
+    Requirements list the owner's applicable directional questions with
+    one row per answering peer or one blank link when unanswered.
+    """
     index = require_fresh_index(root)
     snapshots = tuple(index.ontology_snapshots.values())
     if report == "terms":
@@ -241,18 +252,28 @@ def ontology_report(root: Path, report: str) -> str:
         return "\n".join(lines) + "\n"
     if report == "facts":
         lines = [row(("subject", "predicate", "object", "source", "link"))]
-        facts = {item for snapshot in snapshots for item in snapshot.facts}
-        for item in sorted(facts, key=lambda fact: (fact.subject, fact.predicate, fact.object)):
+        support: Dict[Tuple[str, str, str], Tuple[bool, Set[Tuple[str, str]]]] = {}
+        for snapshot in snapshots:
+            for item in snapshot.facts:
+                key = (item.subject, item.predicate, item.object)
+                asserted, links = support.get(key, (False, set()))
+                if not item.derived:
+                    asserted = True
+                    links = links | set(item.links)
+                support[key] = (asserted, links)
+        for (subject, predicate, object_), (asserted, links) in sorted(support.items()):
             lines.append(row((
-                item.subject,
-                item.predicate,
-                item.object,
-                "inferred" if item.derived else "asserted",
-                item.link,
+                subject,
+                predicate,
+                object_,
+                "inferred" if not asserted else "asserted",
+                ", ".join(
+                    f"/{source} -> /{target}" for source, target in sorted(links)
+                ),
             )))
         return "\n".join(lines) + "\n"
     lines = [row((
-        "concept", "class", "property", "filler", "direction", "link"
+        "concept", "class", "property", "filler", "direction", "link", "question"
     ))]
     requirements = {}
     for snapshot in snapshots:
@@ -262,18 +283,21 @@ def ontology_report(root: Path, report: str) -> str:
                 item.source_class,
                 item.property,
                 item.target_class,
+                item.direction,
+                item.question,
             )
             requirements.setdefault(key, set()).update(item.links)
     for item, links in sorted(requirements.items()):
-        concept, source_class, property_name, target_class = item
+        concept, source_class, property_name, target_class, direction, question = item
         for link in sorted(links) or (None,):
             lines.append(row((
                 "/" + concept,
                 source_class,
                 property_name,
                 target_class,
-                "outbound",
+                direction,
                 "/" + link if link is not None else "",
+                question,
             )))
     return "\n".join(lines) + "\n"
 
@@ -313,18 +337,15 @@ def _concept_paths(index: KnowledgeIndex, selected: str, recursive: bool) -> Tup
 
 
 def _connection_counts(index: KnowledgeIndex, selected: str) -> Tuple[int, int, int]:
-    requirements = {}
+    requirements = []
     qualifying = set()
     for snapshot in index.ontology_snapshots.values():
-        if selected not in snapshot.endpoints:
-            continue
+        # A supporting file can fulfill an obligation owned by its index.
         for item in snapshot.requirements:
             if item.concept != selected:
                 continue
-            key = (item.source_class, item.property, item.target_class)
-            requirements[key] = requirements.get(key, False) or bool(item.links)
+            requirements.append(item)
         for item in snapshot.qualifying_links:
             if item.concept == selected:
                 qualifying.update(item.links)
-    fulfilled = sum(requirements.values())
-    return fulfilled, len(requirements) - fulfilled, len(qualifying)
+    return *property_counts(requirements), len(qualifying)

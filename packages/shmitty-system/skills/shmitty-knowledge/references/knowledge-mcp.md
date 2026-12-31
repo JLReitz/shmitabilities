@@ -29,6 +29,6 @@ Every other tool checks all fingerprints stored in `index.json` before it return
 
 `knowledge_read` returns the complete Markdown report defined for `knowledge-cli read`. Its sanctioned execution YAML blocks provide the executable metadata and omit `reference_type`. Every other tool returns a complete TSV report. Preserve the column headings when passing a report to another operation or agent.
 
-A completed `knowledge_validate` call returns complete-tree findings and states whether it published `index.json`. A completed `knowledge_verify` call returns the stored findings for its requested document. A tool result with `isError: true` means the operation could not run or complete. Correct the reported root, path, dependency, or knowledge error before retrying.
+A completed `knowledge_validate` call returns complete-tree findings and states whether it published `index.json`. A completed `knowledge_verify` call uses the same verification table as `verify`. Read the `result` row for document validity. Treat absent or false `isError` as completion even when checks report errors. A tool result with `isError: true` means the operation could not run or complete. Correct the reported root, path, dependency, or knowledge error before retrying.
 
 A cancelled call returns no result when cancellation wins. Inspect the tree again before retrying when another process could have changed it during the cancelled operation.

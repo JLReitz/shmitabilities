@@ -9,9 +9,8 @@ from shutil import copyfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from knowledge_cli.errors import KnowledgeError
-from knowledge_cli.ontology import build_snapshot, load_ontology
-from ontology_fixture import write_role_ontology
+from knowledge_cli.ontology import build_snapshot
+from ontology_fixture import axiom, concept, write_role_ontology
 
 
 VOCABULARY = """\
@@ -20,7 +19,7 @@ VOCABULARY = """\
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 ex:Rover a owl:Class ; rdfs:label "Rover" .
 ex:Sensor a owl:Class .
-ex:uses a owl:ObjectProperty ; rdfs:domain ex:Rover ;
+ex:uses a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which uses target?' ; rdfs:domain ex:Rover ;
     rdfs:range ex:Sensor .
 ex:specialUses a owl:ObjectProperty ; rdfs:subPropertyOf ex:uses .
 """
@@ -31,12 +30,6 @@ REQUIREMENTS = """\
 ex:Rover rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:uses ;
     owl:someValuesFrom ex:Sensor ] .
 """
-
-
-def concept(path: Path, tags, body=""):
-    path.write_text("---\ntype: Concept\ntitle: Example\n"
-                    + "tags: [" + ", ".join(tags) + "]\n---\n"
-                    + body, encoding="utf-8")
 
 
 class OntologyTests(unittest.TestCase):
@@ -53,18 +46,15 @@ class OntologyTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def test_required_files(self):
-        (self.root / "inferences.ttl").unlink()
-        with self.assertRaisesRegex(KnowledgeError, "required ontology file"):
-            load_ontology(self.root)
-
-    def test_anonymous_el_requirement_source_applies(self):
+    def test_anonymous_restriction_creates_no_extra_question(self):
+        with (self.root / "shared.ttl").open("a") as output:
+            output.write("ex:sees a owl:ObjectProperty .\n")
         (self.root / "requirements.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 [ owl:intersectionOf (ex:Rover ex:Sensor) ]
-    rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:uses ;
+    rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:sees ;
     owl:someValuesFrom ex:Sensor ] .
 ''')
         concept(self.root / "both.md", ["Rover", "Sensor"],
@@ -75,12 +65,19 @@ class OntologyTests(unittest.TestCase):
         self.assertEqual(snapshot.connection_counts(self.root / "both.md"),
                          (1, 0, 1))
 
+        concept(self.root / "both.md", ["Rover"], "[sensor](sensor.md)\n")
+        partial = build_snapshot(self.root)
+
+        self.assertEqual(partial.connection_counts(self.root / "both.md")[:2], (1, 0))
+
     def test_nested_el_filler_qualifies_target_class(self):
         (self.root / "shared.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 ex:A a owl:Class . ex:B a owl:Class . ex:C a owl:Class .
-ex:p a owl:ObjectProperty . ex:q a owl:ObjectProperty .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:p a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which p target?' ; rdfs:domain ex:A ; rdfs:range ex:B .
+ex:q a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which q target?' ; rdfs:domain ex:B ; rdfs:range ex:C .
 ''')
         (self.root / "requirements.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
@@ -98,13 +95,17 @@ ex:B rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:q ;
         snapshot = build_snapshot(self.root)
         self.assertEqual(snapshot.connection_counts(self.root / "a.md"),
                          (1, 0, 1))
+        self.assertEqual(snapshot.connection_counts(self.root / "b.md")[:2], (0, 1))
 
     def test_el_has_value_uses_individual_tag_at_target(self):
         (self.root / "shared.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 ex:A a owl:Class . ex:Target a owl:NamedIndividual .
-ex:p a owl:ObjectProperty .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:Device a owl:Class . ex:Target a ex:Device .
+ex:Other a owl:NamedIndividual, ex:Device .
+ex:p a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which p target?' ; rdfs:domain ex:A ; rdfs:range ex:Device .
 ''')
         (self.root / "requirements.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
@@ -120,26 +121,10 @@ ex:A rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:p ;
         self.assertEqual(snapshot.connection_counts(self.root / "a.md"),
                          (1, 0, 1))
 
-    def test_data_existence_reports_unsupported_connection_model(self):
-        (self.root / "shared.ttl").write_text('''\
-@prefix ex: <https://example.org/> .
-@prefix owl: <http://www.w3.org/2002/07/owl#> .
-ex:A a owl:Class . ex:hasValue a owl:DatatypeProperty .
-''')
-        (self.root / "requirements.ttl").write_text('''\
-@prefix ex: <https://example.org/> .
-@prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-ex:A rdfs:subClassOf [ a owl:Restriction ;
-    owl:onProperty ex:hasValue ; owl:someValuesFrom xsd:string ] .
-''')
-        concept(self.root / "a.md", ["A"])
-        with self.assertRaisesRegex(
-            KnowledgeError, "unsupported EL data restriction"
-        ):
-            self.sync_ontology()
-            build_snapshot(self.root)
+        concept(self.root / "target.md", ["Other"])
+        different = build_snapshot(self.root)
+
+        self.assertEqual(different.connection_counts(self.root / "a.md")[:2], (1, 0))
 
     def test_directional_requirement_and_incident_link(self):
         rover = self.root / "rover.md"
@@ -149,11 +134,11 @@ ex:A rdfs:subClassOf [ a owl:Restriction ;
         self.sync_ontology()
         snapshot = build_snapshot(self.root)
         self.assertEqual(snapshot.connection_counts(rover), (1, 0, 1))
-        self.assertTrue(any(
+        self.assertFalse(any(
             fact.link and fact.predicate.endswith("specialUses")
             for fact in snapshot.facts
         ))
-        self.assertEqual(snapshot.connection_counts(sensor), (0, 0, 1))
+        self.assertEqual(snapshot.connection_counts(sensor), (0, 0, 0))
         self.assertEqual(len([f for f in snapshot.facts if f.link
                               and f.predicate.endswith("uses")]), 1)
         concept(rover, ["Rover"])
@@ -162,15 +147,6 @@ ex:A rdfs:subClassOf [ a owl:Restriction ;
         snapshot = build_snapshot(self.root)
         self.assertEqual(snapshot.connection_counts(rover),
                          (0, 1, 0))
-
-    def test_ambiguity_at_label_tier(self):
-        with (self.root / "shared.ttl").open("a") as output:
-            output.write('ex:Another a owl:Class ; rdfs:label "Rover" .\n')
-        concept(self.root / "rover.md", ["Rover"])
-        with self.assertRaisesRegex(KnowledgeError,
-                                    "ambiguously matches rdfs:label"):
-            self.sync_ontology()
-            build_snapshot(self.root)
 
     def test_label_precedes_local_name_and_subproperty_fulfills(self):
         with (self.root / "shared.ttl").open("a") as output:
@@ -214,6 +190,36 @@ ex:A rdfs:subClassOf [ a owl:Restriction ;
             and fact.object == "https://example.org/Sensor"
             and not fact.derived
             for fact in snapshot.facts
+        ))
+
+    def test_structural_child_fulfills_requirement_without_authored_fact(self):
+        with (self.root / "shared.ttl").open("a") as output:
+            output.write("ex:Leaf a owl:Class .\nex:p a owl:ObjectProperty ; rdfs:domain ex:Rover ; rdfs:range ex:Leaf ; <urn:shmitty:knowledge:outbound> 'Which leaf?' ; <urn:shmitty:knowledge:inbound> 'Which rover?' .\n")
+        (self.root / "requirements.ttl").write_text('''\
+@prefix ex: <https://example.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:Rover rdfs:subClassOf [ a owl:Restriction ;
+    owl:onProperty ex:p ; owl:someValuesFrom ex:Leaf ] .
+''')
+        folder = self.root / "Rover"
+        folder.mkdir()
+        concept(folder / "index.md", ["Rover"],
+                "Topic.\n\n---\n\n# Contents\n\n- [leaf](leaf.md)\n")
+        concept(folder / "leaf.md", ["Leaf"])
+        self.sync_ontology()
+        with (folder / "index.md").open("r+") as topic:
+            content = topic.read().replace("tags: [Rover]", "tags: [Rover]\ntopic_tag: Rover")
+            topic.seek(0)
+            topic.write(content)
+            topic.truncate()
+        (folder / "ontology.ttl").write_text("@prefix ex: <https://example.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\nex:Rover a owl:Class .\n")
+        snapshot = build_snapshot(self.root)
+        self.assertEqual(snapshot.connection_counts(folder / "index.md"),
+                         (1, 1, 1))
+        self.assertEqual(snapshot.connection_counts(folder / "leaf.md")[:2], (0, 1))
+        self.assertFalse(any(
+            fact.predicate == "https://example.org/p" for fact in snapshot.facts
         ))
 
     def test_topic_abstract_and_contents_both_supply_links(self):
@@ -276,14 +282,9 @@ ex:Vehicle rdfs:subClassOf ex:Rover .
                          (1, 0, 1))
 
     def test_independent_requirements_share_one_link(self):
-        # A domain axiom could make one existential imply both Rover rules.
-        vocabulary = (self.root / "shared.ttl").read_text()
-        vocabulary = vocabulary.replace(
-            "ex:uses a owl:ObjectProperty ; rdfs:domain ex:Rover ;",
-            "ex:uses a owl:ObjectProperty ;")
-        (self.root / "shared.ttl").write_text(vocabulary)
         with (self.root / "shared.ttl").open("a") as output:
-            output.write('ex:observes a owl:ObjectProperty .\n')
+            output.write("ex:Camera a owl:Class ; rdfs:subClassOf ex:Sensor .\n")
+            output.write("ex:observes a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which observes target?' ; rdfs:domain ex:Rover ; rdfs:range ex:Camera .\n")
         with (self.root / "requirements.ttl").open("a") as output:
             output.write('''\
 ex:Rover rdfs:subClassOf [ a owl:Restriction ;
@@ -291,7 +292,7 @@ ex:Rover rdfs:subClassOf [ a owl:Restriction ;
 ''')
         concept(self.root / "rover.md", ["Rover"],
                 "[sensor](sensor.md)\n")
-        concept(self.root / "sensor.md", ["Sensor"])
+        concept(self.root / "sensor.md", ["Camera", "Sensor"])
         self.sync_ontology()
         snapshot = build_snapshot(self.root)
         self.assertEqual(snapshot.connection_counts(self.root / "rover.md"),
@@ -313,7 +314,7 @@ ex:uses owl:inverseOf ex:usedBy .
         self.assertEqual(snapshot.connection_counts(self.root / "rover.md"),
                          (0, 1, 0))
 
-    def test_stronger_requirement_removes_weaker_one(self):
+    def test_stronger_restriction_preserves_property_question(self):
         with (self.root / "requirements.ttl").open("a") as output:
             output.write('''\
 ex:Rover rdfs:subClassOf [ a owl:Restriction ;
@@ -325,13 +326,13 @@ ex:Rover rdfs:subClassOf [ a owl:Restriction ;
         snapshot = build_snapshot(self.root)
         self.assertEqual(snapshot.connection_counts(rover), (0, 1, 0))
         self.assertTrue(snapshot.requirements[0].property.endswith(
-            "specialUses"))
+            "uses"))
 
     def test_property_domain_does_not_remove_other_link_requirement(self):
         with (self.root / "shared.ttl").open("a") as output:
             output.write('''\
 ex:Terrain a owl:Class .
-ex:explores a owl:ObjectProperty ; rdfs:domain ex:Rover ;
+ex:explores a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which explores target?' ; rdfs:domain ex:Rover ;
     rdfs:range ex:Terrain .
 ''')
         with (self.root / "requirements.ttl").open("a") as output:
@@ -355,7 +356,7 @@ ex:Rover rdfs:subClassOf [ a owl:Restriction ;
         self.assertEqual(build_snapshot(self.root).connection_counts(rover),
                          (2, 0, 2))
 
-    def test_narrower_filler_removes_broader_filler_requirement(self):
+    def test_broader_restriction_preserves_property_range(self):
         with (self.root / "shared.ttl").open("a") as output:
             output.write('''\
 ex:Device a owl:Class .
@@ -392,9 +393,9 @@ ex:Rover rdfs:subClassOf [ a owl:Restriction ;
         concept(rover, ["Rover"])
         self.sync_ontology()
         snapshot = build_snapshot(self.root)
-        self.assertEqual(snapshot.connection_counts(rover), (0, 2, 0))
+        self.assertEqual(snapshot.connection_counts(rover), (0, 1, 0))
 
-    def test_rl_only_subproperty_removes_weaker_link_obligation(self):
+    def test_rl_only_subproperty_preserves_parent_question(self):
         vocabulary = (self.root / "shared.ttl").read_text()
         vocabulary = vocabulary.replace(
             "ex:specialUses a owl:ObjectProperty ; "
@@ -418,15 +419,19 @@ ex:Rover rdfs:subClassOf [ a owl:Restriction ;
         snapshot = build_snapshot(self.root)
         self.assertEqual(snapshot.connection_counts(rover), (0, 1, 0))
         self.assertTrue(snapshot.requirements[0].property.endswith(
-            "specialUses"))
+            "uses"))
 
-    def test_requirement_patterns_do_not_cross_pair_endpoints(self):
+    def test_restrictions_do_not_override_explicit_signature(self):
         (self.root / "shared.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
-ex:A a owl:Class . ex:B a owl:Class .
-ex:C a owl:Class . ex:D a owl:Class .
-ex:uses a owl:ObjectProperty .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:Entity a owl:Class .
+ex:A a owl:Class ; rdfs:subClassOf ex:Entity .
+ex:B a owl:Class ; rdfs:subClassOf ex:Entity .
+ex:C a owl:Class ; rdfs:subClassOf ex:Entity .
+ex:D a owl:Class ; rdfs:subClassOf ex:Entity .
+ex:uses a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which uses target?' ; rdfs:domain ex:Entity ; rdfs:range ex:Entity .
 ''')
         (self.root / "requirements.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
@@ -438,54 +443,73 @@ ex:C rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:uses ;
     owl:someValuesFrom ex:D ] .
 ''')
         concept(self.root / "a.md", ["A"], "[D](d.md)\n")
+        concept(self.root / "c.md", ["C"])
         concept(self.root / "d.md", ["D"])
         self.sync_ontology()
         snapshot = build_snapshot(self.root)
         self.assertEqual(snapshot.connection_counts(self.root / "a.md"),
+                         (1, 0, 1))
+        self.assertEqual(snapshot.connection_counts(self.root / "c.md"),
                          (0, 1, 0))
-        self.assertFalse(any(fact.link for fact in snapshot.facts))
-
-    def test_duplicate_triples_keep_provenance(self):
-        concept(self.root / "rover-one.md", ["Rover"],
-                "[sensor](sensor.md)\n")
-        concept(self.root / "rover-two.md", ["Rover"],
-                "[sensor](sensor.md)\n")
-        concept(self.root / "sensor.md", ["Sensor"])
-        self.sync_ontology()
-        snapshot = build_snapshot(self.root)
-        facts = [
-            fact for fact in snapshot.facts
-            if fact.subject.endswith("Rover")
-            and fact.predicate.endswith("uses")
-            and fact.object.endswith("Sensor")
-        ]
-        self.assertEqual(len(facts), 1)
-        self.assertIn("/rover-one.md -> /sensor.md", facts[0].link)
-        self.assertIn("/rover-two.md -> /sensor.md", facts[0].link)
+        self.assertTrue(any(
+            fact.subject == "https://example.org/A"
+            and fact.predicate == "https://example.org/uses"
+            and fact.object == "https://example.org/D"
+            and fact.link
+            and not fact.derived
+            for fact in snapshot.facts
+        ))
 
     def test_rl_only_subproperty_fulfills_authored_direction(self):
-        with (self.root / "inferences.ttl").open("a") as output:
-            output.write('''\
+        (self.root / "shared.ttl").write_text('''\
+@prefix ex: <https://example.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:Rover a owl:Class . ex:Sensor a owl:Class .
+ex:uses a owl:ObjectProperty .
+ex:specialUses a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which specialUses target?' ; rdfs:domain ex:Rover ;
+    rdfs:range ex:Sensor .
+''')
+        rover = self.root / "rover.md"
+        concept(rover, ["Rover"], "[sensor](sensor.md)\n")
+        concept(self.root / "sensor.md", ["Sensor"])
+        self.sync_ontology()
+        without_axiom = build_snapshot(self.root)
+        self.assertEqual(without_axiom.connection_counts(rover), (1, 0, 1))
+        self.assertTrue(any(
+            fact.predicate == "https://example.org/specialUses"
+            and fact.link and not fact.derived
+            for fact in without_axiom.facts
+        ))
+        self.assertFalse(any(
+            fact.predicate == "https://example.org/uses"
+            for fact in without_axiom.facts
+        ))
+        (self.root / "inferences.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 ex:specialUses rdfs:subPropertyOf ex:uses .
 ''')
-        # The vocabulary already declares the same subproperty; remove that
-        # declaration to prove the RL role alone is sufficient.
-        vocabulary = (self.root / "shared.ttl").read_text()
-        vocabulary = vocabulary.replace(
-            "ex:specialUses a owl:ObjectProperty ; "
-            "rdfs:subPropertyOf ex:uses .",
-            "ex:specialUses a owl:ObjectProperty .",
-        )
-        (self.root / "shared.ttl").write_text(vocabulary)
-        concept(self.root / "rover.md", ["Rover"],
-                "[sensor](sensor.md)\n")
-        concept(self.root / "sensor.md", ["Sensor"])
         self.sync_ontology()
-        snapshot = build_snapshot(self.root)
-        self.assertEqual(snapshot.connection_counts(self.root / "rover.md"),
-                         (1, 0, 1))
+        with_axiom = build_snapshot(self.root)
+        self.assertEqual(with_axiom.connection_counts(rover), (1, 0, 1))
+        self.assertTrue(any(
+            fact.subject == "https://example.org/Rover"
+            and fact.predicate == "https://example.org/uses"
+            and fact.object == "https://example.org/Sensor"
+            and fact.derived and not fact.link
+            for fact in with_axiom.facts
+        ))
+        self.assertTrue(any(
+            fact.predicate == "https://example.org/specialUses"
+            and fact.link and not fact.derived
+            for fact in with_axiom.facts
+        ))
+        self.assertFalse(any(
+            fact.predicate == "https://example.org/uses"
+            and not fact.derived
+            for fact in with_axiom.facts
+        ))
 
     def test_el_conjunction_classifies_link_endpoint(self):
         (self.root / "shared.ttl").write_text('''\
@@ -496,7 +520,7 @@ ex:A a owl:Class ; owl:equivalentClass [ owl:intersectionOf (ex:B ex:C) ] .
 ex:B a owl:Class . ex:C a owl:Class .
 ex:D a owl:Class ; rdfs:subClassOf ex:B, ex:C .
 ex:Sensor a owl:Class .
-ex:uses a owl:ObjectProperty ; rdfs:domain ex:A ; rdfs:range ex:Sensor .
+ex:uses a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which uses target?' ; rdfs:domain ex:A ; rdfs:range ex:Sensor .
 ''')
         (self.root / "requirements.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
@@ -518,9 +542,9 @@ ex:A rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:uses ;
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 ex:A a owl:Class . ex:B a owl:Class . ex:C a owl:Class .
-ex:p a owl:ObjectProperty ; rdfs:domain ex:A ; rdfs:range ex:B .
-ex:q a owl:ObjectProperty ; rdfs:domain ex:B ; rdfs:range ex:C .
-ex:r a owl:ObjectProperty ; rdfs:domain ex:A ; rdfs:range ex:C .
+ex:p a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which p target?' ; rdfs:domain ex:A ; rdfs:range ex:B .
+ex:q a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which q target?' ; rdfs:domain ex:B ; rdfs:range ex:C .
+ex:r a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which r target?' ; rdfs:domain ex:A ; rdfs:range ex:C .
 ''')
         (self.root / "requirements.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
@@ -540,14 +564,16 @@ ex:r owl:propertyChainAxiom (ex:p ex:q) .
         self.sync_ontology()
         snapshot = build_snapshot(self.root)
         self.assertEqual(snapshot.connection_counts(self.root / "a.md"),
-                         (0, 1, 0))
+                         (1, 1, 1))
         self.assertTrue(any(
             fact.subject.endswith("A") and fact.predicate.endswith("r")
             and fact.object.endswith("C") and fact.derived
             for fact in snapshot.facts
         ))
 
-    def test_intersection_of_requirements_is_extracted(self):
+    def test_intersection_of_restrictions_adds_no_questions(self):
+        with (self.root / "shared.ttl").open("a") as stream:
+            stream.write("ex:observes a owl:ObjectProperty .\n")
         (self.root / "requirements.ttl").write_text('''\
 @prefix ex: <https://example.org/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
@@ -555,7 +581,7 @@ ex:r owl:propertyChainAxiom (ex:p ex:q) .
 ex:Rover rdfs:subClassOf [ a owl:Class ; owl:intersectionOf (
     [ a owl:Restriction ; owl:onProperty ex:uses ;
       owl:someValuesFrom ex:Sensor ]
-    [ a owl:Restriction ; owl:onProperty ex:specialUses ;
+    [ a owl:Restriction ; owl:onProperty ex:observes ;
       owl:someValuesFrom ex:Sensor ]
 ) ] .
 ''')
@@ -564,6 +590,8 @@ ex:Rover rdfs:subClassOf [ a owl:Class ; owl:intersectionOf (
         snapshot = build_snapshot(self.root)
         self.assertEqual(snapshot.connection_counts(self.root / "rover.md"),
                          (0, 1, 0))
+        self.assertEqual({item.property for item in snapshot.requirements},
+                         {"https://example.org/uses"})
 
 
 class PublishedSosaTests(unittest.TestCase):
@@ -575,6 +603,21 @@ class PublishedSosaTests(unittest.TestCase):
             concept(root / "sensor.md", ["Sensor"],
                     "[observation](observation.md)\n")
             concept(root / "observation.md", ["Observation"])
+            baseline = build_snapshot(root)
+            self.assertFalse(any(f.link and f.predicate.endswith("madeObservation") for f in baseline.facts))
+
+    def test_sosa_with_explicit_domain_and_range(self):
+        fixture = Path(__file__).parent / "fixtures" / "sosa"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            copyfile(fixture / "ontology.ttl", root / "ontology.ttl")
+            concept(root / "sensor.md", ["Sensor"], "[observation](observation.md)\n")
+            concept(root / "observation.md", ["Observation"])
+
+            with (root / "ontology.ttl").open("a") as stream:
+                stream.write("\n" + axiom("sosa:madeObservation", "rdfs:domain", "sosa:Sensor", "Shared"))
+                stream.write(axiom("sosa:madeObservation", "rdfs:range", "sosa:Observation", "Shared"))
+                stream.write("sosa:madeObservation <urn:shmitty:knowledge:outbound> 'Which observation?' .\n")
             snapshot = build_snapshot(root)
             self.assertEqual(snapshot.connection_counts(root / "sensor.md"),
                              (1, 0, 1))

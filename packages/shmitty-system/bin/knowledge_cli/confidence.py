@@ -124,7 +124,10 @@ def evaluate_confidence(
     Concept on the active evaluation path is excluded from the linked
     average. Concepts whose inputs match a published record reuse its stored
     ``confidence`` value; inputs that change rebuild that Concept and every
-    Concept whose linked score depends on it.
+    Concept whose linked score depends on it. Changes to unshared Reference
+    tags alone do not invalidate a score. Use available catalog inputs without
+    reopening documents. On failure return errors for the affected Concept
+    and every dependent. Preserve independent scores.
 
     Args:
         root: Knowledge tree root.

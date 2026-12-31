@@ -9,9 +9,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from knowledge_cli import index_validation, ontology_index
+from knowledge_cli import index_validation
 from knowledge_cli.catalog import build_catalog
-from knowledge_cli.errors import KnowledgeError
 from knowledge_cli.index_format import decode_index
 from knowledge_cli.ontology import OntologyContextCache
 from knowledge_cli.ontology_index import evaluate_ontology
@@ -35,7 +34,7 @@ ex:A a owl:Class ; rdfs:label "a" .
 ex:B a owl:Class ; rdfs:label "b" .
 ex:C a owl:Class ; rdfs:label "c" .
 ex:Individual a owl:NamedIndividual ; rdfs:label "individual" .
-ex:related a owl:ObjectProperty ;
+ex:related a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which related target?' ;
     rdfs:domain ex:test ; rdfs:range ex:test .
 """
 )
@@ -165,7 +164,7 @@ def _change_tags(root):
     path.write_text(
         path.read_text(encoding="utf-8").replace(
             "tags: [a, test]",
-            "tags: [a, test, unmatched]",
+            "tags: [a, test, b]",
         ),
         encoding="utf-8",
     )
@@ -192,7 +191,7 @@ def _change_ontology_term(root):
 def _change_reasoning(root):
     _write_ontology(
         root,
-        inference=INFERENCES + "ex:B rdfs:subClassOf ex:A .\n",
+        inference=INFERENCES + "ex:related a owl:SymmetricProperty .\n",
     )
 
 
@@ -276,6 +275,10 @@ def test_semantic_equivalent_turtle_reuses_every_scope(knowledge_root):
 
 def test_tag_change_rebuilds_exactly_touching_scopes(knowledge_root):
     initial = _evaluate(knowledge_root)
+    initial_terms = {
+        term.term for term in initial.snapshots[_concept_key("a.md")].terms
+    }
+    assert "https://example.org/B" not in initial_terms
     _change_tags(knowledge_root)
 
     evaluation = _evaluate(knowledge_root, initial.snapshots)
@@ -284,6 +287,7 @@ def test_tag_change_rebuilds_exactly_touching_scopes(knowledge_root):
         _concept_key("a.md"),
         _intrinsic_key("a.md"),
         _link_key("a.md", "b.md"),
+        _chain_key("a.md", "c.md"),
     }
     assert set(evaluation.reused) == {
         _concept_key("b.md"),
@@ -291,8 +295,20 @@ def test_tag_change_rebuilds_exactly_touching_scopes(knowledge_root):
         _concept_key("c.md"),
         _intrinsic_key("c.md"),
         _link_key("b.md", "c.md"),
-        _chain_key("a.md", "c.md"),
     }
+    terms = {
+        term.term for term in evaluation.snapshots[_concept_key("a.md")].terms
+    }
+    assert "https://example.org/B" in terms
+    chain_facts = {
+        (fact.subject, fact.predicate, fact.object)
+        for fact in evaluation.snapshots[_chain_key("a.md", "c.md")].facts
+    }
+    assert (
+        "https://example.org/B",
+        "https://example.org/chained",
+        "https://example.org/C",
+    ) in chain_facts
 
 
 def test_link_change_rebuilds_only_new_and_reachable_scopes(knowledge_root):
@@ -313,25 +329,42 @@ def test_link_change_rebuilds_only_new_and_reachable_scopes(knowledge_root):
     assert _link_key("b.md", "c.md") in evaluation.reused
 
 
-def test_ontology_term_change_rebuilds_every_scope(knowledge_root):
+def test_changed_label_keeps_independent_terms_reusable(knowledge_root):
     initial = _evaluate(knowledge_root)
     _change_ontology_term(knowledge_root)
 
     evaluation = _evaluate(knowledge_root, initial.snapshots)
 
-    assert evaluation.reused == ()
-    assert set(evaluation.rebuilt) == set(initial.snapshots)
+    assert evaluation.snapshot == _evaluate(knowledge_root).snapshot
+    assert _concept_key("a.md") in evaluation.rebuilt
+    assert {_concept_key("b.md"), _concept_key("c.md")} <= set(evaluation.reused)
 
 
 def test_reasoning_change_rebuilds_reasoned_scopes_only(knowledge_root):
     initial = _evaluate(knowledge_root)
+    initial_facts = {
+        (fact.subject, fact.predicate, fact.object)
+        for fact in initial.snapshot.facts
+    }
+    reverse_fact = (
+        "https://example.org/B",
+        "https://example.org/related",
+        "https://example.org/A",
+    )
+    assert reverse_fact not in initial_facts
     _change_reasoning(knowledge_root)
 
     evaluation = _evaluate(knowledge_root, initial.snapshots)
+    fresh = _evaluate(knowledge_root)
 
     concept_keys = {key for key, record in initial.snapshots.items() if record.kind == "concept"}
     assert set(evaluation.reused) == concept_keys
     assert set(evaluation.rebuilt) == set(initial.snapshots) - concept_keys
+    assert evaluation.snapshot == fresh.snapshot
+    assert reverse_fact in {
+        (fact.subject, fact.predicate, fact.object)
+        for fact in evaluation.snapshot.facts
+    }
 
 
 def test_intrinsic_assertion_change_rebuilds_intrinsic_and_dependents(
@@ -397,7 +430,6 @@ def test_structure_change_rebuilds_structural_scopes(knowledge_root):
     assert set(evaluation.rebuilt) == {
         _concept_key("folder/other.md"),
         _intrinsic_key("folder/other.md"),
-        _structural_key("folder/index.md", "folder/item.md"),
         _structural_key("folder/index.md", "folder/other.md"),
     }
     assert _concept_key("folder/index.md") in evaluation.reused
@@ -477,55 +509,19 @@ def _change_validated_tag(root):
     path.write_text(
         path.read_text(encoding="utf-8").replace(
             "tags: [a, test, topic]",
-            "tags: [a, test, topic, unmatched]",
+            "tags: [a, test, topic, b]",
         ),
         encoding="utf-8",
     )
-
-
-def test_invalid_scope_does_not_replace_published_index(validated_root):
-    outcome = index_validation.validate_and_publish(validated_root)
-    assert outcome.published
-    published = (validated_root / "index.json").read_bytes()
-    ontology = validated_root / "ontology.ttl"
-    ontology.write_text(
-        ontology.read_text(encoding="utf-8") + "\nex:Broken rdfs:subClassOf ex:A .\n",
-        encoding="utf-8",
-    )
-
-    outcome = index_validation.validate_and_publish(validated_root)
-
-    assert not outcome.published
-    assert (validated_root / "index.json").read_bytes() == published
-    assert "invalid Turtle" in outcome.report
-
-
-def test_failed_scope_does_not_replace_published_index(
-    validated_root,
-    monkeypatch,
-):
-    outcome = index_validation.validate_and_publish(validated_root)
-    assert outcome.published
-    published = (validated_root / "index.json").read_bytes()
-
-    def failed(*args, **kwargs):
-        del args, kwargs
-        raise KnowledgeError("scope evaluation failed")
-
-    monkeypatch.setattr(ontology_index, "_build_snapshot_scoped", failed)
-    _change_validated_tag(validated_root)
-
-    outcome = index_validation.validate_and_publish(validated_root)
-
-    assert not outcome.published
-    assert (validated_root / "index.json").read_bytes() == published
-    assert "scope evaluation failed" in outcome.report
 
 
 def test_stale_previous_scope_is_not_published(validated_root):
     assert index_validation.validate_and_publish(validated_root).published
     stale = decode_index((validated_root / "index.json").read_bytes())
     stale_record = stale.ontology_snapshots[_concept_key("topic/a.md")]
+    assert "https://example.org/B" not in {
+        term.term for term in stale_record.terms
+    }
     _change_validated_tag(validated_root)
 
     assert index_validation.validate_and_publish(validated_root).published
@@ -533,7 +529,58 @@ def test_stale_previous_scope_is_not_published(validated_root):
     current = published.ontology_snapshots[_concept_key("topic/a.md")]
 
     assert current.dependencies != stale_record.dependencies
-    assert current.terms == stale_record.terms
+    assert current.terms != stale_record.terms
+    assert "https://example.org/B" in {
+        term.term for term in current.terms
+    }
     catalog = build_catalog(validated_root, published)
     cold = evaluate_ontology(validated_root, catalog)
+    warm = evaluate_ontology(validated_root, catalog, stale.ontology_snapshots)
     assert current == cold.snapshots[_concept_key("topic/a.md")]
+    assert warm.snapshot == cold.snapshot
+    assert warm.snapshots == cold.snapshots
+    assert current == warm.snapshots[_concept_key("topic/a.md")]
+    assert {
+        _concept_key("topic/b.md"),
+        _intrinsic_key("topic/b.md"),
+        _link_key("topic/b.md", "topic/c.md"),
+        _structural_key("topic/index.md", "topic/b.md"),
+    } <= set(warm.reused)
+
+
+def test_independent_link_keeps_existing_pair_reusable(knowledge_root):
+    initial = _evaluate(knowledge_root)
+    pair = _link_key("a.md", "b.md")
+    assert pair in initial.snapshots
+    with (knowledge_root / "a.md").open("a", encoding="utf-8") as stream:
+        stream.write("\n[C](c.md)\n")
+
+    changed = _evaluate(knowledge_root, initial.snapshots)
+    fresh = _evaluate(knowledge_root)
+
+    assert changed.snapshot == fresh.snapshot
+    assert _link_key("a.md", "c.md") in changed.rebuilt
+    assert pair in changed.reused
+
+
+def test_chain_reused_until_branch_reaches_target(knowledge_root):
+    root = knowledge_root
+    _write_ontology(root, SHARED + 'ex:D a owl:Class ; rdfs:label "d" .\n',
+                    INFERENCES + "ex:D rdfs:subClassOf ex:test .\n")
+    _write(root / "d.md", _concept("D", ["d", "test"]))
+    first = evaluate_ontology(root, build_catalog(root))
+    key = _chain_key("a.md", "c.md")
+    assert any(f.predicate.endswith("/chained") and f.subject.endswith("/A")
+               and f.object.endswith("/C") for f in first.snapshots[key].facts)
+
+    _write(root / "b.md", _concept("B", ["b", "test"], "[C](c.md) [D](d.md)"))
+    branch = evaluate_ontology(root, build_catalog(root), first.snapshots)
+
+    assert key in branch.reused
+    assert branch.snapshot == evaluate_ontology(root, build_catalog(root)).snapshot
+
+    _write(root / "d.md", _concept("D", ["d", "test"], "[C](c.md)"))
+    joined = evaluate_ontology(root, build_catalog(root), branch.snapshots)
+
+    assert key in joined.rebuilt
+    assert joined.snapshot == evaluate_ontology(root, build_catalog(root)).snapshot

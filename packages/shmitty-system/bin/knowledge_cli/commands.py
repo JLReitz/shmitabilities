@@ -63,6 +63,13 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    """Run one CLI invocation using argv or the process arguments.
+
+    Write complete reports to stdout. Return zero for success and one for
+    invalid checks. Operational failures return one with a stderr diagnosis
+    and no report. Argument parsing exits with two for usage errors and
+    zero for help. The mcp subcommand uses the server transport instead.
+    """
     args = parser().parse_args(argv)
     try:
         if args.command == "mcp":

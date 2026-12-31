@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect } from "vitest";
 
-import { formatShmittyContext, inspectShmittyContext } from "../src/context.js";
+import { formatShmittyContext, getShmittyContext, inspectShmittyContext } from "../src/context.js";
 import { test } from "./fixtures/filesystem.js";
 
 interface WorkspaceRegistryEntry
@@ -179,4 +179,76 @@ describe("inspectShmittyContext", () =>
             "Use the `shmitty-version-control` skill for work in this project.",
         ].join("\n"));
     });
+});
+
+test("preservesMainCheckoutGuidanceWithoutRegistry", async ({ filesystem }) =>
+{
+    const repository = filesystem.createRepository("standalone");
+    const home = await filesystem.createDirectory("empty-home");
+
+    const result = await inspectShmittyContext(repository, home);
+
+    expect(result.workspaces).toEqual([]);
+    expect(formatShmittyContext(result)).toBe(
+        `Project root: ${repository}\nThis is the main checkout.`,
+    );
+});
+
+test("formatsWorkspaceGuidanceWithoutProject", async ({ filesystem }) =>
+{
+    const home = await filesystem.createDirectory("home");
+    const workspace = await filesystem.createDirectory("workspace", "project");
+    await filesystem.createDirectory("home", ".agents", "workspaces");
+    await filesystem.createSymlink(
+        filesystem.resolve("workspace"),
+        "home",
+        ".agents",
+        "workspaces",
+        "workspace",
+    );
+
+    const result = await inspectShmittyContext(workspace, home);
+
+    expect(result).toEqual({
+        workspaces: [{
+            root: filesystem.resolve("workspace"),
+            tasksRoot: filesystem.resolve("workspace", ".agents", "tasks"),
+        }],
+    });
+    expect(formatShmittyContext(result)).toBe([
+        `Workspace root: ${filesystem.resolve("workspace")}`,
+        `Find workspace task documents at ${filesystem.resolve("workspace", ".agents", "tasks")}.`,
+    ].join("\n"));
+});
+
+test("formatsWorktreeGuidanceWithoutWorkspace", async ({ filesystem }) =>
+{
+    const home = await filesystem.createDirectory("home");
+    const repository = filesystem.createRepository("repository");
+    const worktree = filesystem.createWorktree(repository, "linked-worktree");
+
+    const result = await inspectShmittyContext(worktree, home);
+
+    expect(result).toEqual({
+        workspaces: [],
+        project: { root: worktree, checkout: "worktree" },
+    });
+    expect(formatShmittyContext(result)).toBe([
+        `Project root: ${worktree}`,
+        "This is a linked worktree.",
+        "Use the `shmitty-version-control` skill for work in this project.",
+    ].join("\n"));
+});
+
+test("rejectsUnreadableRegistryWithProjectContext", async ({ filesystem }) =>
+{
+    const home = await filesystem.createDirectory("home");
+    await filesystem.createDirectory("home", ".agents");
+    const repository = filesystem.createRepository("repository");
+    const worktree = filesystem.createWorktree(repository, "linked-worktree");
+    writeFileSync(path.join(home, ".agents", "workspaces"), "not a directory");
+
+    await expect(inspectShmittyContext(repository, home)).rejects.toThrow();
+    await expect(inspectShmittyContext(worktree, home)).rejects.toThrow();
+    await expect(getShmittyContext(worktree, home)).rejects.toThrow();
 });

@@ -6,13 +6,14 @@ expressions it cannot map to explicit Concept links.
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, MutableMapping, Optional, Set, Tuple
+from typing import Dict, List, Mapping, MutableMapping, Optional, Set, Tuple
 from urllib.parse import unquote
 
 from . import ontology_helper, ontology_modules
-from .connections import document_tags, tree_path
+from .connections import document_tags
 from .document import Document, DocumentCache, load_document
-from .errors import KnowledgeError
+from .errors import KnowledgeError, OperationalError
+from .investment import property_counts
 from .measurements import count, measure
 from .paths import markdown_targets, resolve_internal
 
@@ -28,11 +29,25 @@ class TermMatch:
 
 @dataclass(frozen=True)
 class OntologyFact:
+    """One subject-predicate-object triple with structural Markdown provenance.
+
+    ``links`` pairs each originating source document with its target using
+    root-relative paths. Only renderers join the pairs into a display string;
+    internal code never parses a joined string back into paths.
+    """
+
     subject: str
     predicate: str
     object: str
     derived: bool
-    link: str = ""
+    links: Tuple[Tuple[str, str], ...] = ()
+
+    @property
+    def link(self) -> str:
+        """Return the rendered provenance display string for this fact."""
+        return ", ".join(
+            f"/{source} -> /{target}" for source, target in self.links
+        )
 
 
 @dataclass(frozen=True)
@@ -41,6 +56,8 @@ class Requirement:
     source_class: str
     property: str
     target_class: str
+    direction: str
+    question: str
     links: Tuple[Path, ...]
 
 
@@ -53,10 +70,8 @@ class OntologySnapshot:
 
     def connection_counts(self, concept: Path) -> Tuple[int, int, int]:
         requirements = [item for item in self.requirements if item.concept == concept.resolve()]
-        fulfilled = sum(bool(item.links) for item in requirements)
         return (
-            fulfilled,
-            len(requirements) - fulfilled,
+            *property_counts(requirements),
             len(self.qualifying_links.get(concept.resolve(), set())),
         )
 
@@ -85,10 +100,13 @@ class ClosureResult:
 
 
 class EffectiveOntologyContext:
-    """Own one module set's views, profiles, reasoner, and RL closures.
+    """Own one module set's views, profiles, reasoners, and RL closures.
 
     A context is created by :class:`OntologyContextCache` and remains valid
     until that cache closes it. Graph attributes are read-only by contract.
+    The context owns its requirement session and, when assertion
+    qualification is requested and the requirement-free view differs from
+    the requirement view, one additionally prepared qualification session.
     """
 
     def __init__(
@@ -103,14 +121,48 @@ class EffectiveOntologyContext:
     ):
         self.root = root
         self.module_paths = module_paths
+        self.endpoints = tuple(module.parent / "index.md" for module in module_paths)
         self.shared = shared
         self.el_graph = el_graph
         self.rl_graph = rl_graph
         self.terms = terms
         self.session = session
+        self.qualification = None
+        self._qualification_error: Optional[KnowledgeError] = None
         self.scope = " + ".join(path.relative_to(root).as_posix() for path in module_paths)
         self._intrinsic: Dict[tuple, ClosureResult] = {}
         self._expanded: Dict[tuple, ClosureResult] = {}
+
+    def qualification_session(self):
+        """Return the session that classifies endpoints for authored assertions.
+
+        Assertion qualification excludes Requirement assumptions: it reasons
+        over the requirement-free view (Shared plus Inference declarations).
+        The session is prepared at most once per context. When that view is
+        equivalent to the requirement view, the existing session is reused;
+        otherwise one additional session is prepared from the requirement-free
+        view and owned by this context until the cache closes it.
+
+        Raises:
+            KnowledgeError: The reasoning input is invalid or its runtime
+                is unavailable. Cached failures preserve their error type.
+        """
+        if self.qualification is not None:
+            return self.qualification
+        if self._qualification_error is not None:
+            raise self._qualification_error
+        if frozenset(self.el_graph) == frozenset(self.rl_graph):
+            self.qualification = self.session
+            return self.qualification
+        try:
+            prepared = ontology_helper.EntailmentSession(
+                self.root, self.endpoints, el_graph=self.rl_graph
+            )
+        except KnowledgeError as exc:
+            self._qualification_error = exc
+            raise
+        self.qualification = prepared
+        return prepared
 
     def intrinsic_closure(self, assertions) -> ClosureResult:
         """Expand this context's RL module graph and intrinsic assertions once."""
@@ -177,20 +229,23 @@ class OntologyContextCache:
     """Prepare and own effective ontology contexts for one command.
 
     Views, term indices, and live contexts are keyed by a sorted module path
-    tuple. A command owns at most one HermiT session per tuple. Preparation
+    tuple. A command prepares each reasoning session once per distinct
+    reasoning input: every context owns its requirement session, plus a
+    qualification session only when assertion qualification is requested and
+    the requirement-free view differs from the requirement view. Preparation
     errors are cached and re-raised for dependent scopes. :meth:`close`
-    disposes each prepared session once; command boundaries call it on
-    success, error, and interruption paths.
+    disposes every prepared session exactly once; command boundaries call it
+    on success, error, and interruption paths.
     """
 
     def __init__(self, root: Path):
         self.root = root.resolve()
         self._views: Dict[Tuple[Path, ...], tuple] = {}
-        self._view_errors: Dict[Tuple[Path, ...], str] = {}
+        self._view_errors: Dict[Tuple[Path, ...], KnowledgeError] = {}
         self._terms: Dict[Tuple[Path, ...], TermIndex] = {}
-        self._term_errors: Dict[Tuple[Path, ...], str] = {}
+        self._term_errors: Dict[Tuple[Path, ...], KnowledgeError] = {}
         self._contexts: Dict[Tuple[Path, ...], EffectiveOntologyContext] = {}
-        self._context_errors: Dict[Tuple[Path, ...], str] = {}
+        self._context_errors: Dict[Tuple[Path, ...], KnowledgeError] = {}
         self._closed = False
 
     def __enter__(self):
@@ -221,7 +276,7 @@ class OntologyContextCache:
         key = tuple(module_paths)
         error = self._view_errors.get(key)
         if error is not None:
-            raise KnowledgeError(error)
+            raise error
         stored = self._views.get(key)
         if stored is not None:
             count("ontology_view_cache_hit", _module_scope(self.root, key))
@@ -240,7 +295,7 @@ class OntologyContextCache:
         key = tuple(module_paths)
         error = self._term_errors.get(key)
         if error is not None:
-            raise KnowledgeError(error)
+            raise error
         stored = self._terms.get(key)
         if stored is not None:
             count("ontology_term_index_cache_hit", _module_scope(self.root, key))
@@ -273,7 +328,7 @@ class OntologyContextCache:
         key = tuple(module_paths)
         error = self._context_errors.get(key)
         if error is not None:
-            raise KnowledgeError(error)
+            raise error
         stored = self._contexts.get(key)
         if stored is not None:
             count("ontology_context_cache_hit", _module_scope(self.root, key))
@@ -299,7 +354,7 @@ class OntologyContextCache:
             if session is not None:
                 session.close()
             if isinstance(exc, KnowledgeError):
-                self._context_errors[key] = str(exc)
+                self._context_errors[key] = exc
             raise
         self._contexts[key] = stored
         return stored
@@ -323,6 +378,8 @@ class OntologyContextCache:
         self._closed = True
         for context in self._contexts.values():
             context.session.close()
+            if context.qualification is not None and context.qualification is not context.session:
+                context.qualification.close()
 
 
 def _module_scope(root: Path, paths) -> str:
@@ -338,7 +395,9 @@ def _rdf_modules():
         import owlrl
         import rdflib
     except ImportError as exc:
-        raise KnowledgeError("ontology support requires the rdflib and owlrl Python packages") from exc
+        raise OperationalError(
+            "ontology support requires the rdflib and owlrl Python packages"
+        ) from exc
     return rdflib, owlrl
 
 
@@ -531,7 +590,7 @@ def _render_expression(expression) -> str:
     return str(expression)
 
 
-def _restriction_candidates(graph, rdf) -> List[Tuple[object, str, object]]:
+def _expression_parser(graph, rdf):
     def members(head):
         output = []
         seen = set()
@@ -597,63 +656,46 @@ def _restriction_candidates(graph, rdf) -> List[Tuple[object, str, object]]:
             return ("some", str(properties[0]), parse_expression(fillers[0]))
         raise KnowledgeError(f"unsupported EL class expression: {node}")
 
-    def extract(klass, expression):
-        if isinstance(expression, rdf.URIRef):
-            return []
-        parsed = parse_expression(expression)
-        if isinstance(parsed, tuple) and parsed[0] == "and":
-            result = []
-            for member in members(next(graph.objects(expression, rdf.OWL.intersectionOf))):
-                result.extend(extract(klass, member))
-            return result
-        if isinstance(parsed, tuple) and parsed[0] == "one":
-            return []
-        if not isinstance(parsed, tuple) or parsed[0] != "some":
-            raise KnowledgeError(f"unsupported anonymous class expression: {expression}")
-        return [(parse_expression(klass), parsed[1], parsed[2])]
+    return parse_expression, members
 
+
+def _requirement_candidates(graph, rdf) -> List[Tuple[object, str, object, str, str]]:
+    parse_expression, _ = _expression_parser(graph, rdf)
+
+    def conjunction(values):
+        ordered = tuple(sorted(map(parse_expression, values), key=_render_expression))
+        return ordered[0] if len(ordered) == 1 else ("and", ordered)
+
+    # Read the authored EL view before closure. A signature asks a question
+    # without adding an existential axiom to either reasoning session.
     candidates = []
-    for klass, expression in graph.subject_objects(rdf.RDFS.subClassOf):
-        candidates.extend(extract(klass, expression))
-    for klass, expression in graph.subject_objects(rdf.OWL.equivalentClass):
-        if isinstance(expression, rdf.BNode):
-            candidates.extend(extract(klass, expression))
-        if isinstance(klass, rdf.BNode) and isinstance(expression, rdf.URIRef):
-            candidates.extend(extract(expression, klass))
+    properties = set(graph.subjects(rdf.RDF.type, rdf.OWL.ObjectProperty))
+    for name in ("outbound", "inbound"):
+        annotation = rdf.URIRef("urn:shmitty:knowledge:" + name)
+        for subject in graph.subjects(annotation):
+            if subject not in properties:
+                raise KnowledgeError(f"{subject}: {name} question needs an object property")
+    for prop in sorted(properties):
+        domains = list(graph.objects(prop, rdf.RDFS.domain))
+        ranges = list(graph.objects(prop, rdf.RDFS.range))
+        questions = []
+        for direction in ("outbound", "inbound"):
+            annotation = rdf.URIRef("urn:shmitty:knowledge:" + direction)
+            values = list(graph.objects(prop, annotation))
+            if len(values) > 1:
+                raise KnowledgeError(f"{prop}: expected one {direction} question")
+            for value in values:
+                if not isinstance(value, rdf.Literal) or not isinstance(value.toPython(), str) or not str(value).strip():
+                    raise KnowledgeError(f"{prop}: expected nonempty {direction} question text")
+                questions.append((direction, str(value)))
+        if domains and ranges:
+            if not questions:
+                raise KnowledgeError(f"{prop}: complete property needs an outbound or inbound question")
+            for direction, question in questions:
+                candidates.append((conjunction(domains), str(prop), conjunction(ranges), direction, question))
+        elif questions:
+            raise KnowledgeError(f"{prop}: directional question requires both domain and range")
     return candidates
-
-
-def _normalize(
-    session,
-    candidates: List[Tuple[object, str, object]],
-    property_supers: Dict[str, Set[str]],
-    filler_cache: Dict[Tuple[object, object], bool],
-) -> List[Tuple[object, str, object]]:
-    def same_link_fulfills(stronger, weaker):
-        if weaker[1] not in property_supers.get(stronger[1], {stronger[1]}):
-            return False
-        key = (stronger[2], weaker[2])
-        if key not in filler_cache:
-            filler_cache[key] = session.expression_subclass(*key)
-        return filler_cache[key]
-
-    retained = []
-    for candidate in candidates:
-        duplicate = False
-        for other in candidates:
-            if candidate == other:
-                continue
-            # Candidates already apply to the same Concept. Remove a weaker
-            # requirement only if an authored link that fulfills the stronger
-            # also fulfills the weaker under the link-matching rules.
-            other_covers = same_link_fulfills(other, candidate)
-            this_covers = same_link_fulfills(candidate, other)
-            if other_covers and (not this_covers or str(other) < str(candidate)):
-                duplicate = True
-                break
-        if not duplicate and candidate not in retained:
-            retained.append(candidate)
-    return retained
 
 
 def _build_snapshot_scoped(
@@ -662,6 +704,7 @@ def _build_snapshot_scoped(
     structural_source=None,
     document_cache: Optional[DocumentCache] = None,
     contexts: Optional[OntologyContextCache] = None,
+    individual_topics: Optional[Mapping[Path, Tuple[Path, ...]]] = None,
 ) -> OntologySnapshot:
     """Analyze only the effective ontology of directly participating Concepts.
 
@@ -669,6 +712,13 @@ def _build_snapshot_scoped(
     reasoning uses the sorted union of those chains. Module views and profiles,
     one query-only EL reasoner, and intrinsic and authored RL closures are
     prepared once per input set and owned by ``contexts``.
+
+    ``individual_topics`` maps each individual topic's authoritative index to
+    the Concept documents describing that individual. Class tags on a
+    supporting document do not directly assign types to the individual; only
+    the authoritative index classifies it. Individual obligations count once
+    on the index. Obligations introduced by a supporting document's own
+    classes stay local. Fulfilling links retain their actual source.
     """
     rdf, _ = _rdf_modules()
     root = root.resolve()
@@ -688,6 +738,15 @@ def _build_snapshot_scoped(
             continue
         if document.metadata.get("type") == "Concept":
             concepts[path] = document
+    authority_of: Dict[Path, Path] = {}
+    supporting: Set[Path] = set()
+    for authority, members in (individual_topics or {}).items():
+        authority = authority.resolve()
+        for member in members:
+            member = member.resolve()
+            authority_of[member] = authority
+            if member != authority:
+                supporting.add(member)
     owned = contexts is None
     active = contexts or OntologyContextCache(root)
     try:
@@ -724,9 +783,20 @@ def _build_snapshot_scoped(
             class_edges.setdefault(str(left), {str(left)}).add(str(right))
             class_edges.setdefault(str(right), {str(right)}).add(str(left))
         class_edges = _closure(class_edges)
-        restrictions = _restriction_candidates(el_graph, rdf)
+        requirements = _requirement_candidates(el_graph, rdf)
         assertions = rdf.Graph()
-        for terms in tags_by_path.values():
+        # Import only classification evidence. Adding the index as an endpoint
+        # would also import unrelated links and requirements into this scope.
+        classification = dict(tags_by_path)
+        for path in supporting.intersection(tags_by_path):
+            authority = authority_of[path]
+            if authority not in classification:
+                classification[authority] = {
+                    match.term for match in term_tag_matches(root, cache.document(authority), active)
+                }
+        for path, terms in classification.items():
+            if path in supporting:
+                continue
             individuals = [term for term in terms if "individual" in kinds[term]]
             classes = [term for term in terms if "class" in kinds[term]]
             for individual in individuals:
@@ -757,34 +827,42 @@ def _build_snapshot_scoped(
             rl_class_edges.setdefault(node, {node}).update(parents)
         rl_class_edges = _closure(rl_class_edges)
         session = context.session
+        # Assertion qualification classifies endpoints from requirement-free
+        # evidence: Shared and Inference declarations plus authored tag
+        # evidence, never Requirement assumptions.
+        qual_edges = _hierarchy(intrinsic.graph, rdf.RDFS.subClassOf)
+        qualification = None
+        parse_signature, _ = _expression_parser(context.rl_graph, rdf)
         authored_links: Dict[Tuple[str, str, str], Set[str]] = {}
         link_properties: Dict[Tuple[Path, Path], Set[str]] = {}
         authored = rdf.Graph()
         for source, targets in explicit.items():
-            for target in set(concepts) - {source} if structural_source == source else targets:
+            # Structural-only pairs fulfill directly in the requirement loop
+            # and never author property facts, so assertion qualification
+            # processes only the source's authored body links.
+            for target in targets:
                 source_terms = tags_by_path[source]
                 target_terms = tags_by_path[target]
                 for prop, kind in kinds.items():
                     if "property" not in kind:
                         continue
-                    ancestors = rl_prop_edges.get(prop, {prop})
-                    domains = set(
-                        str(value)
-                        for ancestor in ancestors
-                        for value in context.rl_graph.objects(rdf.URIRef(ancestor), rdf.RDFS.domain)
-                    )
-                    ranges = set(
-                        str(value)
-                        for ancestor in ancestors
-                        for value in context.rl_graph.objects(rdf.URIRef(ancestor), rdf.RDFS.range)
-                    )
-                    requirements_for_prop = [
-                        (requirement_class, filler)
-                        for requirement_class, requirement_prop, filler in restrictions
-                        if requirement_prop in rl_prop_edges.get(prop, {prop})
-                    ]
-                    if not (domains and ranges) and not requirements_for_prop:
+                    # A directly asserted property qualifies only through its
+                    # own explicit domain and range. Inherited declarations
+                    # and requirements never supply assertion evidence; a
+                    # property missing either declaration stays available for
+                    # inference without producing authored facts.
+                    domains = {
+                        parse_signature(value)
+                        for value in context.rl_graph.objects(rdf.URIRef(prop), rdf.RDFS.domain)
+                    }
+                    ranges = {
+                        parse_signature(value)
+                        for value in context.rl_graph.objects(rdf.URIRef(prop), rdf.RDFS.range)
+                    }
+                    if not (domains and ranges):
                         continue
+                    if qualification is None:
+                        qualification = context.qualification_session()
 
                     def qualifies(
                         source_classes,
@@ -792,45 +870,27 @@ def _build_snapshot_scoped(
                         target_classes,
                         target_individuals,
                     ):
-                        domain_range = (
-                            bool(domains and ranges)
-                            and all(
-                                session.all_terms_subclass(
-                                    source_classes,
-                                    source_individuals,
-                                    domain,
-                                )
-                                for domain in domains
-                            )
-                            and all(
-                                session.all_terms_subclass(
-                                    target_classes,
-                                    target_individuals,
-                                    range_class,
-                                )
-                                for range_class in ranges
-                            )
-                        )
-                        required_pair = any(
-                            session.all_terms_subclass(
+                        return all(
+                            qualification.all_terms_subclass(
                                 source_classes,
                                 source_individuals,
                                 domain,
                             )
-                            and session.all_terms_subclass(
+                            for domain in domains
+                        ) and all(
+                            qualification.all_terms_subclass(
                                 target_classes,
                                 target_individuals,
                                 range_class,
                             )
-                            for domain, range_class in requirements_for_prop
+                            for range_class in ranges
                         )
-                        return domain_range or required_pair
 
                     source_classes = set().union(
-                        *(_term_classes(v, kinds, intrinsic.graph, rdf, rl_class_edges) for v in source_terms)
+                        *(_term_classes(v, kinds, intrinsic.graph, rdf, qual_edges) for v in source_terms)
                     )
                     target_classes = set().union(
-                        *(_term_classes(v, kinds, intrinsic.graph, rdf, rl_class_edges) for v in target_terms)
+                        *(_term_classes(v, kinds, intrinsic.graph, rdf, qual_edges) for v in target_terms)
                     )
                     source_individuals = {v for v in source_terms if "individual" in kinds[v]}
                     target_individuals = {v for v in target_terms if "individual" in kinds[v]}
@@ -842,12 +902,10 @@ def _build_snapshot_scoped(
                     ):
                         continue
                     link_properties.setdefault((source, target), set()).add(prop)
-                    if structural_source == source and target not in targets:
-                        continue
                     for a in source_terms:
-                        a_classes = _term_classes(a, kinds, intrinsic.graph, rdf, rl_class_edges)
+                        a_classes = _term_classes(a, kinds, intrinsic.graph, rdf, qual_edges)
                         for b in target_terms:
-                            b_classes = _term_classes(b, kinds, intrinsic.graph, rdf, rl_class_edges)
+                            b_classes = _term_classes(b, kinds, intrinsic.graph, rdf, qual_edges)
                             a_individuals = {a} if "individual" in kinds[a] else set()
                             b_individuals = {b} if "individual" in kinds[b] else set()
                             if not qualifies(
@@ -864,7 +922,10 @@ def _build_snapshot_scoped(
                             )
                             authored.add(triple)
                             authored_links.setdefault((a, prop, b), set()).add(
-                                tree_path(root, source) + " -> " + tree_path(root, target)
+                                (
+                                    source.resolve().relative_to(root).as_posix(),
+                                    target.resolve().relative_to(root).as_posix(),
+                                )
                             )
         closure = context.closure(intrinsic_assertions, authored)
         rl_graph = closure.graph
@@ -878,7 +939,7 @@ def _build_snapshot_scoped(
                         str(p),
                         str(o),
                         (s, p, o) in closure.derived,
-                        ", ".join(sorted(authored_links.get((str(s), str(p), str(o)), set()))),
+                        tuple(sorted(authored_links.get((str(s), str(p), str(o)), set()))),
                     )
                     for s, p, o in rl_graph
                     if str(s) in tracked_terms
@@ -898,57 +959,45 @@ def _build_snapshot_scoped(
         )
         records = []
         qualifying: Dict[Path, Set[Tuple[Path, Path]]] = {}
-        filler_cache: Dict[Tuple[object, object], bool] = {}
         for path, terms in tags_by_path.items():
-            applicable = set()
+            individuals = {term for term in terms if "individual" in kinds[term]}
+            individual_classes = set()
+            for term in individuals:
+                for klass in rl_graph.objects(rdf.URIRef(term), rdf.RDF.type):
+                    if isinstance(klass, rdf.URIRef):
+                        individual_classes.update(rl_class_edges.get(str(klass), {str(klass)}))
+            applicable = individual_classes.copy()
             for term in terms:
                 if "class" in kinds[term]:
                     applicable.update(rl_class_edges.get(term, {term}))
-                if "individual" in kinds[term]:
-                    for klass in rl_graph.objects(rdf.URIRef(term), rdf.RDF.type):
-                        if isinstance(klass, rdf.URIRef):
-                            applicable.update(rl_class_edges.get(str(klass), {str(klass)}))
-            selected = _normalize(
-                session,
-                [
-                    item
-                    for item in restrictions
-                    if session.all_terms_subclass(
-                        applicable,
-                        (term for term in terms if "individual" in kinds[term]),
-                        item[0],
-                    )
-                ],
-                rl_prop_edges,
-                filler_cache,
-            )
-            for source_class, prop, target_class in selected:
+
+            for source_class, prop, target_class, direction, question in requirements:
+                inbound = direction == "inbound"
+                selector = target_class if inbound else source_class
+                if not session.all_terms_subclass(applicable, individuals, selector):
+                    continue
+                owner = path
+                if path in supporting and session.all_terms_subclass(individual_classes, individuals, selector):
+                    owner = authority_of[path]
                 links = []
-                candidate_targets = set(concepts) - {path} if structural_source == path else explicit[path]
-                for target in candidate_targets:
-                    properties = link_properties.get((path, target), set())
-                    target_terms = tags_by_path[target]
-                    target_classes = set().union(
-                        *(_term_classes(term, kinds, rl_graph, rdf, rl_class_edges) for term in target_terms)
+                for peer in sorted(set(concepts) - {path}):
+                    edge = (peer, path) if inbound else (path, peer)
+                    properties = link_properties.get(edge, set())
+                    structural = not inbound and structural_source == path and peer not in explicit[path]
+                    if not structural and not any(prop in rl_prop_edges.get(p, {p}) for p in properties):
+                        continue
+                    terms = tags_by_path[peer]
+                    classes = set().union(
+                        *(_term_classes(term, kinds, rl_graph, rdf, rl_class_edges) for term in terms)
                     )
-                    target_individuals = (term for term in target_terms if "individual" in kinds[term])
-                    if session.all_terms_subclass(target_classes, target_individuals, target_class) and any(
-                        prop in rl_prop_edges.get(p, {p}) for p in properties
-                    ):
-                        links.append(target)
-                        edge = (path, target)
-                        qualifying.setdefault(path, set()).add(edge)
-                        if structural_source != path:
-                            qualifying.setdefault(target, set()).add(edge)
-                records.append(
-                    Requirement(
-                        path,
-                        _render_expression(source_class),
-                        prop,
-                        _render_expression(target_class),
-                        tuple(sorted(links)),
-                    )
-                )
+                    named = (term for term in terms if "individual" in kinds[term])
+                    if session.all_terms_subclass(classes, named, source_class if inbound else target_class):
+                        links.append(peer)
+                        qualifying.setdefault(owner, set()).add(edge)
+                records.append(Requirement(
+                    owner, _render_expression(source_class), prop, _render_expression(target_class),
+                    direction, question, tuple(links),
+                ))
         return OntologySnapshot(tuple(matches), facts, tuple(records), qualifying)
     finally:
         if owned:
@@ -996,6 +1045,20 @@ def build_snapshot(
 
     Returns:
         The complete runtime ontology snapshot for the knowledge tree.
+        Direct assertions require an independently matching explicit pair.
+        Each explicit object property with a domain and range in the
+        requirement view needs a question for the domain (outbound), range
+        (inbound), or both. Multiple domains and ranges are conjunctive.
+        Structural children answer outbound only. Logical restrictions
+        never create checklist questions.
+        Requirements never supply evidence for assertion. Each distinct
+        triple preserves all current authored paths, taking precedence over
+        derived support. Individual obligations combine evidence across
+        supporting files and count once on the authoritative index.
+
+    Raises:
+        KnowledgeError: Invalid ontology, ambiguous terms or duplicate
+            complete property pairs.
     """
     del scope_cache
     from .catalog import build_catalog
@@ -1013,5 +1076,5 @@ def build_snapshot(
 
 
 def connection_counts(root: Path, concept: Document) -> Tuple[int, int, int]:
-    """Return fulfilled, open, and qualifying incident link counts."""
+    """Return fully answered properties, open properties and distinct answering links for the owner."""
     return build_snapshot(root).connection_counts(concept.path)

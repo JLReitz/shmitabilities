@@ -1,18 +1,22 @@
 """Build and atomically publish complete validated knowledge indexes."""
 
+import hashlib
+import json
 import os
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, Mapping, Optional, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Tuple
 
 from .catalog import PARSER_FORMAT, ParsedCatalog, build_catalog
 from .confidence import ConfidenceResult, evaluate_confidence
 from .document import DocumentCache
-from .errors import KnowledgeError
+from .errors import KnowledgeError, OperationalError
 from .index_format import (
+    EVALUATOR_FORMAT,
     INDEX_FORMAT,
+    PARSER_FORMAT,
     DependencyKey,
     DocumentRecord,
     FormatIdentifiers,
@@ -24,7 +28,7 @@ from .index_format import (
     decode_index,
     encode_index,
 )
-from .investment import load_policy
+from .investment import connection_score, load_policy
 from .measurements import count
 from .ontology import (
     OntologyContextCache,
@@ -33,9 +37,8 @@ from .ontology import (
 from .ontology_index import OntologyEvaluation, evaluate_ontology
 from .semantic_graph import SemanticGraph, build_semantic_graph
 from .tsv import row
-from .validation import Finding, verify
-
-EVALUATOR_FORMAT = "knowledge-evaluator/1"
+from .paths import resolve_internal
+from .validation import Finding, SOURCE_MATCH_TYPES, is_resource_url, normalize_resource_url, verify
 
 
 @dataclass(frozen=True)
@@ -91,7 +94,12 @@ def evaluate_tree(
     semantic graph, computes confidence, verifies every consumable document,
     and, when no finding has error severity, builds the complete index
     candidate. It owns its document cache and ontology context cache when the
-    caller omits either value.
+    caller omits either value. Persisted ontology scopes are consumed only
+    when the stored evaluator identifier matches this evaluation. A stored
+    validation unit whose dependencies match the current evaluation
+    contributes its stored findings without reloading or re-verifying the
+    document; findings for invalid authoring persist across validations
+    until a validation recomputes them.
 
     Args:
         root: Knowledge tree root.
@@ -105,6 +113,8 @@ def evaluate_tree(
 
     Raises:
         KnowledgeError: A source, ontology, or evaluator input is invalid.
+        OperationalError: A dependency or runtime failure prevents the
+            evaluation from completing.
     """
     root = root.resolve()
     count("tree_evaluation_build")
@@ -116,7 +126,7 @@ def evaluate_tree(
         ontology = evaluate_ontology(
             root,
             catalog,
-            previous.ontology_snapshots if previous is not None else None,
+            _reusable_scopes(previous),
             cache,
             active,
         )
@@ -131,6 +141,12 @@ def evaluate_tree(
             semantic_graph,
             _reusable_index(previous),
         )
+        document_ids: Dict[str, List[str]] = {}
+        for path, record in catalog.documents.items():
+            identifier = record.metadata.get("id")
+            if isinstance(identifier, str):
+                document_ids.setdefault(identifier, []).append(path)
+        unit_dependencies = _global_dependencies(root, catalog, ontology.snapshot, confidence, active, document_ids)
         findings = _validate_documents(
             root,
             catalog,
@@ -139,6 +155,9 @@ def evaluate_tree(
             active,
             semantic_graph,
             confidence,
+            _stored_units(previous),
+            unit_dependencies,
+            document_ids,
         )
         candidate = None
         if not any(finding.severity == "error" for _, finding in findings):
@@ -152,6 +171,7 @@ def evaluate_tree(
                 cache,
                 semantic_graph,
                 confidence,
+                unit_dependencies,
             )
         return TreeEvaluation(
             catalog,
@@ -169,10 +189,14 @@ def evaluate_tree(
 def validate_and_publish(root: Path) -> ValidationOutcome:
     """Validate one complete tree and atomically publish its index.
 
-    One evaluation produces every publication input. Invalid source or
+    One evaluation produces every publication input. Preserve individually
+    retrievable findings for every consumable document. Reuse prior valid
+    computations whenever their effective inputs are unchanged. Replacing a
+    stored record after repeating its computation does not satisfy reuse.
+    Equivalent evaluations yield identical representations. Invalid source or
     evaluation results return a normal unpublished outcome. An operational
-    failure raises ``KnowledgeError``. Every path that exits before atomic
-    replacement retains the last published index.
+    failure raises ``OperationalError`` and publishes nothing. Every path that
+    exits before atomic replacement retains the last published index.
 
     Args:
         root: Knowledge tree root.
@@ -181,8 +205,11 @@ def validate_and_publish(root: Path) -> ValidationOutcome:
         Complete-tree findings and publication state.
 
     Raises:
-        KnowledgeError: The root or an operational dependency is unavailable,
-            or the tree changes during the final fingerprint check.
+        KnowledgeError: The root is not a directory, the tree changes during
+            the final fingerprint check, or a valid evaluation produces no
+            candidate.
+        OperationalError: An operational dependency or runtime fails, or the
+            index cannot be written.
     """
     root = root.resolve()
     if not root.is_dir():
@@ -196,6 +223,10 @@ def validate_and_publish(root: Path) -> ValidationOutcome:
                 DocumentCache(),
                 contexts,
             )
+        except OperationalError:
+            # Dependency and runtime failures propagate; publication has not
+            # started, so the last published index remains untouched.
+            raise
         except KnowledgeError as exc:
             count("index_publication", "failure-retained")
             return ValidationOutcome(_failure_report(str(exc)), False, False)
@@ -212,7 +243,7 @@ def validate_and_publish(root: Path) -> ValidationOutcome:
         except KnowledgeError:
             raise
         except OSError as exc:
-            raise KnowledgeError(f"{root}: cannot publish index: {exc}") from exc
+            raise OperationalError(f"{root}: cannot publish index: {exc}") from exc
     return ValidationOutcome(_findings_report(evaluation.findings, True), True, True)
 
 
@@ -222,6 +253,32 @@ def _reusable_index(
     if previous is None or previous.formats.parser != PARSER_FORMAT or previous.formats.evaluator != EVALUATOR_FORMAT:
         return None
     return previous
+
+
+def _reusable_scopes(
+    previous: Optional[KnowledgeIndex],
+) -> Optional[Mapping[str, OntologyScopeSnapshot]]:
+    """Return the stored ontology scopes when this evaluator produced them.
+
+    Args:
+        previous: Published index, when one exists.
+
+    Returns:
+        The stored scope values, or ``None`` when the stored evaluator
+        identifier differs from this evaluation's identifier.
+    """
+    if previous is None or previous.formats.evaluator != EVALUATOR_FORMAT:
+        return None
+    return previous.ontology_snapshots
+
+
+def _stored_units(
+    previous: Optional[KnowledgeIndex],
+) -> Mapping[str, ValidationUnit]:
+    """Return the stored validation units when this producer wrote them."""
+    if previous is None or previous.formats.parser != PARSER_FORMAT or previous.formats.evaluator != EVALUATOR_FORMAT:
+        return {}
+    return previous.validation_units
 
 
 def _load_previous(path: Path) -> Optional[KnowledgeIndex]:
@@ -241,11 +298,23 @@ def _validate_documents(
     contexts: OntologyContextCache,
     semantic_graph: SemanticGraph,
     confidence: ConfidenceResult,
+    stored_units: Mapping[str, ValidationUnit],
+    unit_dependencies: Mapping[str, Tuple[DependencyKey, ...]],
+    document_ids: Mapping[str, List[str]],
 ) -> Tuple[Tuple[str, Finding], ...]:
     evaluated = datetime.now(timezone.utc)
     result = []
     for path, record in sorted(catalog.documents.items()):
         if record.document_type not in {"Concept", "Reference"}:
+            continue
+        unit = stored_units.get(path)
+        if unit is not None and unit.dependencies == unit_dependencies[path]:
+            # Every determining input matches the stored unit; its findings
+            # are already the verification result for this document.
+            result.extend(
+                (path, Finding(item.field, item.message, item.severity))
+                for item in unit.findings
+            )
             continue
         document = document_cache.document(root / path)
         result.extend(
@@ -260,6 +329,7 @@ def _validate_documents(
                 contexts=contexts,
                 semantic_graph=semantic_graph,
                 confidence=confidence,
+                document_ids=document_ids,
             )
         )
     return tuple(result)
@@ -275,6 +345,7 @@ def _candidate(
     document_cache: DocumentCache,
     semantic_graph: SemanticGraph,
     confidence: ConfidenceResult,
+    unit_dependencies: Mapping[str, Tuple[DependencyKey, ...]],
 ) -> KnowledgeIndex:
     findings_by_path: Dict[str, list[Finding]] = {}
     for path, finding in findings:
@@ -322,20 +393,14 @@ def _candidate(
     computed_units = {
         path: ValidationUnit(
             key=path,
-            dependencies=_document_dependencies(catalog, path),
+            dependencies=unit_dependencies[path],
             findings=tuple(
                 StoredFinding(item.field, item.message, item.severity) for item in findings_by_path.get(path, ())
             ),
         )
         for path in documents
     }
-    reusable_units = (
-        previous.validation_units
-        if previous is not None
-        and previous.formats.parser == PARSER_FORMAT
-        and previous.formats.evaluator == EVALUATOR_FORMAT
-        else {}
-    )
+    reusable_units = _stored_units(previous)
     units = {
         path: reusable_units[path]
         if path in reusable_units
@@ -396,14 +461,13 @@ def _connection_score(
     if target is None:
         return 1.0
     fulfilled, open_count, qualifying = snapshot.connection_counts(path)
-    coverage = fulfilled / (fulfilled + open_count) if fulfilled + open_count else 1.0
-    breadth = (fulfilled + qualifying) / (fulfilled + qualifying + max(target - qualifying, 0))
-    return coverage * breadth
+    return connection_score(fulfilled, open_count, qualifying, target)
 
 
 def _document_dependencies(
     catalog: ParsedCatalog,
     path: str,
+    shared: Tuple[DependencyKey, ...],
 ) -> Tuple[DependencyKey, ...]:
     source = catalog.sources[path]
     dependencies = [DependencyKey("source", path, source.content_hash)]
@@ -415,7 +479,79 @@ def _document_dependencies(
             source.directory_inventory,
         )
     )
+    dependencies.extend(shared)
     return tuple(sorted(dependencies, key=lambda item: (item.kind, item.key)))
+
+
+def _global_dependencies(
+    root: Path,
+    catalog: ParsedCatalog,
+    snapshot: OntologySnapshot,
+    confidence: ConfidenceResult,
+    contexts: OntologyContextCache,
+    document_ids: Mapping[str, List[str]],
+) -> Dict[str, Tuple[DependencyKey, ...]]:
+    """Index shared verification inputs once, then project them onto each consumer."""
+    policy = catalog.sources.get("index.md")
+    shared = DependencyKey("root-policy", "index.md", policy.content_hash if policy else "")
+    individuals = {}
+    owners = {}
+    for match in snapshot.terms:
+        if match.kind == "individual":
+            path = match.concept.relative_to(root).as_posix()
+            individuals.setdefault(path, set()).add(match.term)
+            owners.setdefault(match.term, []).append((path, catalog.documents[path].metadata.get("topic_tag")))
+    identities = {term: _hash_json(sorted(paths)) for term, paths in owners.items()}
+    resources = set()
+    for path, record in catalog.documents.items():
+        resource = record.metadata.get("resource")
+        if (path.startswith("sources/") and record.document_type == "Reference"
+                and record.metadata.get("reference_type") is None
+                and isinstance(resource, str) and is_resource_url(resource)):
+            resources.add(normalize_resource_url(resource))
+
+    result = {}
+    for path, record in catalog.documents.items():
+        if record.document_type not in {"Concept", "Reference"}:
+            continue
+        document = root / path
+        inputs = [shared]
+        for module in contexts.local_paths(document):
+            key = module.relative_to(root).as_posix()
+            inputs.append(DependencyKey("module", key, catalog.sources[key].content_hash))
+
+        # Link and contents checks consume destination existence and type, not prose.
+        targets = {parent / "index.md" for parent in Path(path).parents if parent != Path(".")}
+        for link in record.links:
+            target = resolve_internal(root, document, link.target)
+            if target is not None:
+                targets.add(target.relative_to(root))
+        for target in targets:
+            key = target.as_posix()
+            other = catalog.documents.get(key)
+            inputs.append(DependencyKey("target-type", key, _hash_json(other.document_type if other else None)))
+
+        if record.document_type == "Concept":
+            for term in individuals.get(path, ()):
+                inputs.append(DependencyKey("individual", term, identities[term]))
+            inputs.append(DependencyKey("confidence", path, _hash_json(
+                [confidence.scores.get(document), confidence.errors.get(document)]
+            )))
+        elif record.subtype == "Declaration":
+            identifier = str(record.metadata.get("id", ""))
+            inputs.append(DependencyKey("declaration-id", identifier, _hash_json(sorted(document_ids.get(identifier, ())))))
+        elif record.metadata.get("reference_type") in SOURCE_MATCH_TYPES:
+            resource = record.metadata.get("resource")
+            if isinstance(resource, str) and is_resource_url(resource):
+                found = normalize_resource_url(resource) in resources
+                inputs.append(DependencyKey("source-match", path, _hash_json(found)))
+        result[path] = _document_dependencies(catalog, path, tuple(inputs))
+    return result
+
+
+def _hash_json(value: object) -> str:
+    encoded = json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def _publish(root: Path, candidate: KnowledgeIndex, encoded: bytes) -> None:

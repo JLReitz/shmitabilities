@@ -1,4 +1,5 @@
 import { describe, expect, vi } from "vitest";
+import { formatShmittyContext, inspectShmittyContext } from "../src/context.js";
 
 import { registerPiContextHooks } from "../src/pi-shmitty-system/context.js";
 import { test } from "./fixtures/filesystem.js";
@@ -29,11 +30,12 @@ describe("registerPiContextHooks", () =>
 {
     test("emitsAtStartupAndAfterCompactionAndDirectoryChange", async ({ filesystem }) =>
     {
-        const firstDirectory = await filesystem.createDirectory("one");
-        const secondDirectory = await filesystem.createDirectory("two");
+        const firstDirectory = filesystem.createRepository("one");
+        const secondDirectory = filesystem.createRepository("two");
         const { handlers, pi } = createPi();
         const emit = vi.fn();
-        const inspect = vi.fn(async (cwd: string) => `context:${cwd}`);
+        const home = await filesystem.createDirectory("home");
+        const inspect = async (cwd: string) => formatShmittyContext(await inspectShmittyContext(cwd, home));
         registerPiContextHooks(pi, { inspect, emit, stderr: vi.fn() });
 
         await handlers.get("session_start")?.({}, { cwd: firstDirectory });
@@ -42,15 +44,15 @@ describe("registerPiContextHooks", () =>
         await handlers.get("session_compact")?.({}, { cwd: secondDirectory });
 
         expect(emit.mock.calls).toEqual([
-            [`context:${firstDirectory}`],
-            [`context:${secondDirectory}`],
-            [`context:${secondDirectory}`],
+            [`Project root: ${firstDirectory}\nThis is the main checkout.`],
+            [`Project root: ${secondDirectory}\nThis is the main checkout.`],
+            [`Project root: ${secondDirectory}\nThis is the main checkout.`],
         ]);
     });
 
     test("emitsNoContextWhenInspectionFails", async ({ filesystem }) =>
     {
-        const cwd = await filesystem.createDirectory("one");
+        const cwd = filesystem.createRepository("one");
         const { handlers, pi } = createPi();
         const emit = vi.fn();
         const stderr = vi.fn();
@@ -59,7 +61,7 @@ describe("registerPiContextHooks", () =>
 
         await handlers.get("session_start")?.({}, { cwd });
 
-        expect(stderr).toHaveBeenCalledOnce();
+        expect(stderr.mock.calls).toEqual([["git failed"]]);
         expect(emit).not.toHaveBeenCalled();
     });
 });

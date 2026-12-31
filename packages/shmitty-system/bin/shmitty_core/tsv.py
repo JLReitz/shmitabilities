@@ -1,11 +1,18 @@
 """Render tab-separated command output."""
 
+import re
 from collections.abc import Iterable
+
+_LOGICAL_SEPARATOR = re.compile(r"\r\n|\r|\n|\t")
 
 
 def cell(value: object) -> str:
-    """Return one value without TSV or Markdown control characters."""
-    return str(value).replace("`", "").replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    """Preserve literal backticks and flatten each tab or logical newline.
+
+    Each tab, LF, CR or CRLF sequence becomes exactly one space, so a CRLF
+    pair counts as one logical newline.
+    """
+    return _LOGICAL_SEPARATOR.sub(" ", str(value))
 
 
 def row(values: Iterable[object]) -> str:

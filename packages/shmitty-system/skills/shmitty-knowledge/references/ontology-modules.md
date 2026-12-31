@@ -1,38 +1,31 @@
-# Ontology modules
+# Write ontology modules
 
-Declarations and labels do not need a role. Annotate every other triple with one `owl:Axiom` whose `sk:role` is `Shared`, `Requirement`, or `Inference`.
+Every knowledge root contains `ontology.ttl`; every topic directory contains its own `ontology.ttl`. The root module applies throughout the tree. A topic module applies to its topic and descendants. Do not put ontology modules under `sources/` or `tools/`, and do not use authored `owl:imports`. Declare `@prefix sk: <urn:shmitty:knowledge:> .` in modules that use Shmitty properties.
+
+A module that uses a class from another topic declares it without a label: `:ControlDevice a owl:Class .`
+
+Shmitty declares its annotation vocabulary internally. Logical axioms default to `Shared`. Use an `owl:Axiom` with `sk:role` to restrict an axiom to `Requirement` or `Inference`. Preserve explicit roles and reject conflicting roles. Check Shared plus Requirement against OWL 2 EL and Shared plus Inference against OWL 2 RL. Keep generated assertions outside authored files. Omit Turtle files from tables of contents.
+
+For a router, distinguish the topic category from the class that owns the inventory question. Apply the latter to the router explanation. Declare external classes without labels. Use plain tags for search terms.
 
 ```turtle
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix sk: <urn:shmitty:knowledge:> .
 @prefix : <https://ontology.invalid/example#> .
 
-# Shared: domain, range, subclass, and individual typing
-:p rdfs:domain :A .
-[] a owl:Axiom ; owl:annotatedSource :p ; owl:annotatedProperty rdfs:domain ;
-   owl:annotatedTarget :A ; sk:role "Shared" .
+<https://ontology.invalid/example> a owl:Ontology ; sk:plainTag "discovery" .
+:Routing a owl:Class ; rdfs:label "routing" .
+:ModelRouter a owl:Class ; rdfs:label "model-router" .
+:InventoryEndpoint a owl:Class .
+:reportsInventoryThrough a owl:ObjectProperty ;
+    rdfs:domain :ModelRouter ;
+    rdfs:range :InventoryEndpoint ;
+    sk:outbound "Which endpoint reports this router's inventory?" ;
+    sk:inbound "Which router reports inventory here?" .
 
-# Requirement: reuse one labeled blank node in the axiom and its annotation
-:A rdfs:subClassOf _:r1 .
-_:r1 a owl:Restriction ; owl:onProperty :p ; owl:someValuesFrom :B .
-[] a owl:Axiom ; owl:annotatedSource :A ; owl:annotatedProperty rdfs:subClassOf ;
-   owl:annotatedTarget _:r1 ; sk:role "Requirement" .
-
-# Named individual: the declaration and label need no role; the type assertion is Shared
-:proto0 a owl:NamedIndividual ; rdfs:label "proto0" .
-:proto0 a :Prototype .
-[] a owl:Axiom ; owl:annotatedSource :proto0 ; owl:annotatedProperty rdf:type ;
-   owl:annotatedTarget :Prototype ; sk:role "Shared" .
-
-# Open question: the property comment states it; no Concept contains the filler class
-:hasBlockLatency rdfs:comment "Open question: how long does a block take on Proto 0?" .
-
-# Class from another topic: declare without a label
-:ControlDevice a owl:Class .
-
-# Plain tags
-sk:plainTag a owl:AnnotationProperty .
-<https://ontology.invalid/example> a owl:Ontology ; sk:plainTag "component" , "subsystem" .
+:localRouter a owl:NamedIndividual, :ModelRouter ;
+    rdfs:label "local-router" .
 ```
+
+A Concept tagged `model-router` has the inventory requirement. A body link to a Concept independently classified as `InventoryEndpoint` asserts `reportsInventoryThrough` and fulfills it. Without a qualifying link the question stays open. Use `local-router` only for the particular instance.

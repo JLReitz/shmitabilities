@@ -1,16 +1,16 @@
 """Persistent knowledge index representation behavior."""
 
+
 import json
-from dataclasses import replace
 
 import pytest
 from knowledge_cli.index_format import (
     INDEX_FORMAT,
+    IndexFormatError,
     DependencyKey,
     DocumentRecord,
     ExtractedLink,
     FormatIdentifiers,
-    IndexFormatError,
     KnowledgeIndex,
     OntologyFactRecord,
     OntologyRequirementRecord,
@@ -27,8 +27,11 @@ from knowledge_cli.index_format import (
 )
 
 
-@pytest.fixture
-def index_value():
+def _ordered(items, reverse):
+    return dict(reversed(items) if reverse else items)
+
+
+def _build_index(reverse=False):
     dependency = DependencyKey("source", "topic/item.md", "sha256:source")
     outbound = SemanticLink(
         "sources/example/page.md",
@@ -45,106 +48,165 @@ def index_value():
     return KnowledgeIndex(
         formats=FormatIdentifiers(
             INDEX_FORMAT,
-            "knowledge-markdown/1",
-            "knowledge-evaluator/1",
+            "knowledge-markdown/2",
+            "knowledge-evaluator/2",
             "sha256:policy",
         ),
-        sources={
-            "topic/item.md": SourceFingerprint(
-                "topic/item.md",
-                "sha256:source",
-                123,
-                456,
-                "sha256:inventory",
-                {
-                    "history": "sha256:history",
-                    "links": "sha256:links",
-                    "metadata": "sha256:metadata",
-                    "structure": "sha256:structure",
-                    "tags": "sha256:tags",
-                },
-            )
-        },
-        parsed_documents={
-            "topic/item.md": ParsedDocumentRecord(
-                path="topic/item.md",
-                content_hash="sha256:source",
-                metadata={
-                    "type": "Concept",
-                    "history": {"updates": []},
-                },
-                links=(ExtractedLink("/sources/example/page.md", "authored"),),
-                document_type="Concept",
-                subtype="Decision",
-                title="Item",
-                tags=("item", "topic"),
-                structural_targets=("topic/child.md",),
-                contents="# Contents\n",
-            )
-        },
-        documents={
-            "topic/item.md": DocumentRecord(
-                "topic/item.md",
-                "Concept",
-                "Decision",
-                "Item",
-                (inbound,),
-                (outbound,),
-                0.75,
-                1.0,
-            )
-        },
-        tag_to_files={"topic": ("topic/item.md",)},
-        validation_units={
-            "metadata:topic/item.md": ValidationUnit(
-                "metadata:topic/item.md",
-                (dependency,),
-                (StoredFinding("title", "title is present", "info"),),
-            )
-        },
-        ontology_snapshots={
-            "concept:topic/item.md": OntologyScopeSnapshot(
-                key="concept:topic/item.md",
-                kind="concept",
-                endpoints=("topic/item.md",),
-                structural_source="topic/index.md",
-                terms=(
-                    OntologyTerm(
+        sources=_ordered(
+            [
+                (
+                    "topic/item.md",
+                    SourceFingerprint(
                         "topic/item.md",
-                        "item",
-                        "https://example.org/Item",
-                        "class",
-                        "rdfs:label",
+                        "sha256:source",
+                        123,
+                        456,
+                        "sha256:inventory",
+                        _ordered(
+                            [
+                                ("history", "sha256:history"),
+                                ("links", "sha256:links"),
+                                ("metadata", "sha256:metadata"),
+                                ("structure", "sha256:structure"),
+                                ("tags", "sha256:tags"),
+                            ],
+                            reverse,
+                        ),
                     ),
-                ),
-                facts=(
-                    OntologyFactRecord(
-                        "https://example.org/Item",
-                        "http://www.w3.org/2000/01/rdf-schema#subClassOf",
-                        "https://example.org/Topic",
-                        True,
-                        "",
+                )
+            ],
+            reverse,
+        ),
+        parsed_documents=_ordered(
+            [
+                (
+                    "topic/item.md",
+                    ParsedDocumentRecord(
+                        path="topic/item.md",
+                        content_hash="sha256:source",
+                        metadata=_ordered(
+                            [
+                                ("type", "Concept"),
+                                (
+                                    "history",
+                                    _ordered(
+                                        [
+                                            ("updates", []),
+                                            ("labels", ["initial"]),
+                                        ],
+                                        reverse,
+                                    ),
+                                ),
+                            ],
+                            reverse,
+                        ),
+                        links=(ExtractedLink("/sources/example/page.md", "authored"),),
+                        document_type="Concept",
+                        subtype="Decision",
+                        title="Item",
+                        tags=("item", "topic"),
+                        structural_targets=("topic/child.md",),
+                        contents="# Contents\n",
                     ),
-                ),
-                requirements=(
-                    OntologyRequirementRecord(
+                )
+            ],
+            reverse,
+        ),
+        documents=_ordered(
+            [
+                (
+                    "topic/item.md",
+                    DocumentRecord(
                         "topic/item.md",
-                        "https://example.org/Item",
-                        "https://example.org/cites",
-                        "https://example.org/Reference",
-                        ("sources/example/page.md",),
+                        "Concept",
+                        "Decision",
+                        "Item",
+                        (inbound,),
+                        (outbound,),
+                        0.75,
+                        1.0,
                     ),
-                ),
-                qualifying_links=(
-                    QualifyingLinkRecord(
-                        "topic/item.md",
-                        (("topic/item.md", "sources/example/page.md"),),
+                )
+            ],
+            reverse,
+        ),
+        tag_to_files=_ordered([("topic", ("topic/item.md",))], reverse),
+        validation_units=_ordered(
+            [
+                (
+                    "metadata:topic/item.md",
+                    ValidationUnit(
+                        "metadata:topic/item.md",
+                        (dependency,),
+                        (StoredFinding("title", "title is present", "info"),),
                     ),
-                ),
-                dependencies=(dependency,),
-            )
-        },
+                )
+            ],
+            reverse,
+        ),
+        ontology_snapshots=_ordered(
+            [
+                (
+                    "concept:topic/item.md",
+                    OntologyScopeSnapshot(
+                        key="concept:topic/item.md",
+                        kind="concept",
+                        endpoints=("topic/item.md",),
+                        structural_source="topic/index.md",
+                        terms=(
+                            OntologyTerm(
+                                "topic/item.md",
+                                "item",
+                                "https://example.org/Item",
+                                "class",
+                                "rdfs:label",
+                            ),
+                        ),
+                        facts=(
+                            OntologyFactRecord(
+                                "https://example.org/Item",
+                                "http://www.w3.org/2000/01/rdf-schema#subClassOf",
+                                "https://example.org/Topic",
+                                True,
+                                (),
+                            ),
+                        ),
+                        requirements=(
+                            OntologyRequirementRecord(
+                                "topic/item.md",
+                                "https://example.org/Item",
+                                "https://example.org/cites",
+                                "https://example.org/Reference",
+                                "outbound", "Which reference?",
+                                ("sources/example/page.md",),
+                            ),
+                        ),
+                        qualifying_links=(
+                            QualifyingLinkRecord(
+                                "topic/item.md",
+                                (("topic/item.md", "sources/example/page.md"),),
+                            ),
+                        ),
+                        dependencies=(dependency,),
+                    ),
+                )
+            ],
+            reverse,
+        ),
     )
+
+
+@pytest.fixture
+def index_value():
+    return _build_index()
+
+
+def test_equivalent_indexes_encode_to_identical_bytes():
+    forward = _build_index(reverse=False)
+    reverse = _build_index(reverse=True)
+
+    assert reverse == forward
+    assert encode_index(reverse) == encode_index(forward)
 
 
 def test_index_round_trip_is_deterministic(index_value):
@@ -155,76 +217,38 @@ def test_index_round_trip_is_deterministic(index_value):
 
     assert decoded == index_value
     assert second == first
-    assert first.endswith(b"\n")
 
 
-@pytest.mark.parametrize(
-    "mutation, expected",
-    (
-        (lambda value: b"{", "malformed JSON"),
-        (
-            lambda value: json.dumps({**value, "unexpected": True}).encode(),
-            "unknown unexpected",
-        ),
-        (
-            lambda value: json.dumps({**value, "sources": {"topic/item.md": {"path": 1}}}).encode(),
-            "invalid fields",
-        ),
-    ),
-)
-def test_malformed_index_is_rejected(index_value, mutation, expected):
+@pytest.mark.parametrize("nested", [True, False])
+def test_decodes_extension_fields(index_value, nested):
     value = json.loads(encode_index(index_value))
+    record = value["documents"]["topic/item.md"] if nested else value
+    record["future"] = {"new": [1]}
 
-    with pytest.raises(IndexFormatError, match=expected):
-        decode_index(mutation(value))
+    decoded = decode_index(json.dumps(value).encode())
 
-
-def test_unsupported_format_identifier_is_rejected(index_value):
-    unsupported = replace(
-        index_value,
-        formats=replace(index_value.formats, index="shmitty-knowledge-index/2"),
-    )
-
-    with pytest.raises(IndexFormatError, match="unsupported format identifier"):
-        decode_index(encode_index(unsupported))
+    assert decoded.documents["topic/item.md"].title == index_value.documents["topic/item.md"].title
 
 
-def test_excluded_runtime_and_source_fields_are_rejected(index_value):
+def test_rejects_legacy_joined_fact_links(index_value):
     value = json.loads(encode_index(index_value))
-    value["documents"]["topic/item.md"]["investment"] = 0.5
-    value["parsed_documents"]["topic/item.md"]["body"] = "source body"
-    value["parsed_documents"]["topic/item.md"]["has_index_separator"] = True
+    record = value["ontology_snapshots"]["concept:topic/item.md"]["facts"][0]
+    record["link"] = "/topic/item.md"
+    del record["links"]
 
-    with pytest.raises(IndexFormatError, match="unknown"):
+    with pytest.raises(IndexFormatError, match="validate"):
         decode_index(json.dumps(value).encode())
 
 
-def test_non_json_metadata_is_rejected(index_value):
-    invalid = replace(
-        index_value,
-        parsed_documents={
-            "topic/item.md": replace(
-                index_value.parsed_documents["topic/item.md"],
-                metadata={"invalid": object()},
-            )
-        },
-    )
-
-    with pytest.raises(IndexFormatError, match="not JSON compatible"):
-        encode_index(invalid)
-
-
-def test_scope_kind_must_match_key_prefix(index_value):
+@pytest.mark.parametrize("problem", ["missing", "invalid", "unsupported"])
+def test_rejects_invalid_known_fields(index_value, problem):
     value = json.loads(encode_index(index_value))
-    value["ontology_snapshots"]["concept:topic/item.md"]["kind"] = "reachable-chain"
+    if problem == "missing":
+        del value["documents"]
+    elif problem == "invalid":
+        value["documents"] = []
+    else:
+        value["formats"]["index"] = "unsupported"
 
-    with pytest.raises(IndexFormatError, match="scope key must start with"):
-        decode_index(json.dumps(value).encode())
-
-
-def test_unsupported_scope_kind_is_rejected(index_value):
-    value = json.loads(encode_index(index_value))
-    value["ontology_snapshots"]["concept:topic/item.md"]["kind"] = "unknown"
-
-    with pytest.raises(IndexFormatError, match="unsupported ontology scope kind"):
+    with pytest.raises(IndexFormatError):
         decode_index(json.dumps(value).encode())

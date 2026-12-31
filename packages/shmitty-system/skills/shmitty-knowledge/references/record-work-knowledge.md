@@ -8,12 +8,12 @@ Apply a knowledge disposition as soon as fresh information becomes clear during 
 2. Search for the result by subject, tags, type, and relevant source. An empty search establishes only that no existing document was found. Create a Concept when the result qualifies and no existing Concept expresses it.
 3. Update an existing Concept when it expresses the result and the fresh information changes it. Use `duplicate: <document-id>` when an existing Concept already expresses the result without revision.
 4. Treat an authoritative skill, source declaration, or standing document as the rule's source. Record a reusable Concept when that rule also qualifies as durable knowledge.
-5. Select and record one disposition immediately:
+5. Select the disposition. Record completed changes only after step 6. Report pending work and its blocker separately.
    - `created: <document-id>`
    - `updated: <document-id>`
    - `duplicate: <document-id>`
    - `not-durable: project-specific implementation evidence`
    - `not-durable: ephemeral evidence`
    - `blocked: no persistent supporting source`
-6. For `created` and `updated`, record the Concept path, supporting Reference path, verification result, relevant connection or open requirement, and investment result. Verify the modified documents and inspect their connections, confidence, and investment.
+6. For creation or revision, follow [Develop knowledge](develop-knowledge.md). After verification, record the Concept path, supporting Reference path, verification result, relevant connection or open requirement, and investment result. Include confidence and outstanding findings.
 7. Treat session memory as task history. A memory entry does not satisfy the disposition for a durable result.

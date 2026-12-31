@@ -1,16 +1,49 @@
-# Shmitty filesystem context
+# Context for the filesystem
+
+Start with the current directory. The client reports where the session runs. Use
+`shmitty-project-manager` to locate a requested project or establish a missing registration.
+Git identifies the checkout whose files will change.
 
 ## Contents
 
+- [Workspace and project boundaries](#workspace-and-project-boundaries)
 - [Discovery](#discovery)
   - [Client lifecycle](#client-lifecycle)
+- [Discovery and setup](#discovery-and-setup)
 - [Dependencies](#dependencies)
+
+## Workspace and project boundaries
+
+A **workspace root** contains `.agents/` and the Git projects that share its task documents and
+knowledge. It resolves to a physical directory other than `${HOME}`. A symbolic link under
+`${HOME}/.agents/workspaces/<workspace-name>` registers the workspace with an absolute target.
+
+A **project root** is the verified root of a Git repository at or below the workspace root. The
+workspace root can also be a project root.
+
+```text
+${HOME}/.agents/workspaces/
+└── <workspace-name> ─────────────► {workspace-root}/
+                                     ├── .agents/
+                                     │   ├── knowledge/   shared knowledge tree
+                                     │   └── tasks/       shared task documents
+                                     ├── worktrees/       planned-work Git worktrees
+                                     ├── {project-a}/
+                                     │   └── .git/
+                                     └── {project-b}/
+                                         └── .git/
+```
+
+Project-specific knowledge uses a topic named for the project inside
+`{workspace-root}/.agents/knowledge`. Shared concepts and references can connect every project in
+the workspace. When the workspace root is also a project root, its `.git/info/exclude` contains
+`/worktrees/`.
 
 ## Discovery
 
 Shmitty System reports the current filesystem context through one workspace-registration algorithm
 and native Claude Code, Codex, Pi, and DSH adapters. The Python implementation supplies the shared
-Claude Code and Codex hook and the root selection used by `knowledge-cli`. The TypeScript
+Claude Code and Codex hook and the separate [knowledge root selection](knowledge-tree.md#tree-selection-and-policy) used by `knowledge-cli`. The TypeScript
 implementation supplies Pi and DSH context and follows the same workspace conformance cases.
 
 ```text
@@ -59,15 +92,55 @@ This is a linked worktree.
 Use the `shmitty-version-control` skill for work in this project.
 ```
 
+For a main checkout, the combined output is
+
+```text
+Workspace root: {workspace-root}
+Find workspace task documents at {workspace-root}/.agents/tasks.
+
+Project root: {project-root}
+This is the main checkout.
+```
+
+A workspace without a project produces
+
+```text
+Workspace root: {workspace-root}
+Find workspace task documents at {workspace-root}/.agents/tasks.
+```
+
+A main checkout without a workspace produces
+
+```text
+Project root: {project-root}
+This is the main checkout.
+```
+
+A linked worktree without a workspace produces
+
+```text
+Project root: {project-root}
+This is a linked worktree.
+Use the `shmitty-version-control` skill for work in this project.
+```
+
+A missing registry behaves like an empty one. Git inspection still runs. The rendered guidance
+ends at the final period. When inspection fails the context is empty and stderr carries the
+diagnosis followed by a newline.
+
+```text
+{inspection-error}
+```
+
 When only one result exists, the context contains only its block and does not contain the blank line
 between blocks.
 
 Workspace and project results are independent. A successful inspection formats only identified
 results; an empty result produces an empty string. Only symbolic links in the workspace registry are
 registrations; ordinary files and directories are ignored. An unreadable registry or an unexpected
-Git error fails the complete inspection. Every adapter reports that failure to standard error, emits
-an empty model-context value, and continues the client session. A Codex command hook also returns
-status `0` and writes an empty standard-output stream.
+Git error fails the complete inspection. Every adapter reports the failure to standard error and continues the session.
+Claude Code and Codex receive empty stdout and status `0`. Pi sends no message. DSH supplies
+an empty context string.
 
 ### Client lifecycle
 
@@ -101,6 +174,21 @@ both clients. Codex loads the workflows from `skills/` and loads the MCP registr
 forwards `SHMIT_KNOWLEDGE_ROOT` from the client environment, and sets the installed plugin root as
 the server working directory. The relative bootstrap path selects the cached package copy.
 
+## Discovery and setup
+
+Discovery inspects registered symbolic links and selects a workspace that contains the current
+location or requested project. A usable target contains `.agents/tasks/`. Candidate Git roots are
+checked with `git rev-parse --show-toplevel`; the worktree directory is excluded from project
+search. Ambiguous workspace matches return candidates for selection.
+
+Workspace setup selects an existing registration when it contains the intended location. New setup
+resolves physical paths, creates the workspace and its `.agents/tasks/` directory, selects or
+creates `.agents/knowledge`, and registers the absolute target. A registration that resolves to a
+different root pauses setup for the user's intended name or target.
+
+Project setup selects a root within the workspace, preserves repository history and unrelated
+changes, and initializes Git when needed. The project becomes ready when Git reports the selected
+directory as its repository root.
 
 ## Dependencies
 

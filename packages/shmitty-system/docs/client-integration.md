@@ -89,7 +89,7 @@ from `pyproject.toml` installed in that interpreter.
 ## Filesystem context
 
 Client adapters invoke the shared workspace and project inspection and inject its formatted result.
-[Shmitty filesystem context](filesystem-context.md) describes discovery, result formatting, client
+[Context for the filesystem](context-for-filesystem.md) describes discovery, result formatting, client
 events, persistent state, and error handling.
 
 ## Validated knowledge index
@@ -125,13 +125,27 @@ execution. A Command block contains `runtime`, `command`, `args`, `receipt`, and
 Computation block contains `commands`, `receipt`, and `attester`. The block omits `reference_type`;
 an absent Command `args` value appears as an empty list.
 
-`knowledge_validate` has `readOnlyHint: false` because it can replace `index.json`; its destructive
-hint remains false. The indexed operations retain `readOnlyHint: true`.
+`knowledge_validate` has `readOnlyHint: false` because it can replace `index.json`; it advertises
+`destructiveHint: true`. The indexed operations retain `readOnlyHint: true`.
 
 `knowledge_validate` returns validation findings and a publication result. `knowledge_verify`
 returns findings stored for the requested document. A failure to run an operation returns its
 `KnowledgeError` text with `isError: true`. Malformed MCP requests and unknown tool names return
-JSON-RPC protocol errors. Server stdout contains protocol messages; diagnostics use stderr.
+JSON-RPC protocol errors. Server stdout carries newline-delimited UTF-8 protocol messages.
+Diagnostics use stderr. The server offers `2025-11-25` at initialization, including when a client
+proposes an unsupported version. Clients unable to use that version can disconnect.
+
+| Condition | Response |
+|---|---|
+| Invalid request or null ID | JSON-RPC error -32600 |
+| Unknown method | JSON-RPC error -32601 |
+| Invalid method parameters or unknown tool | JSON-RPC error -32602 |
+| Known tool rejects its inputs or cannot run | Text diagnosis with `isError: true` |
+| Completed operation including negative findings | [Report text](knowledge-output.md) with `isError` absent or false |
+
+The [MCP tools specification](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#error-handling)
+explains the distinction. A client can correct tool inputs and retry. A protocol error calls for
+repairing the request itself.
 
 The server runs each call in its own thread. A `notifications/cancelled` notification signals the
 matching operation. The operation checks the signal during Python work and suppresses its result

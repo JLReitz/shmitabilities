@@ -23,3 +23,4 @@ Runtime defaults MUST be configurable through environment variables whose names 
 
 - Return `0` when the full process completes and writes its output to stdout. Recoverable failures that must reach the agent use this status.
 - Return `1` when resource acquisition fails or another unrecoverable error occurs. Print the error description to stderr. A command MAY also use `1` for documented validation findings written to stdout.
+- Return `2` for invalid command syntax. Write usage and the error to stderr and leave stdout empty.

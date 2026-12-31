@@ -40,14 +40,31 @@ class Investment:
         return result if self.connection is None else result * self.connection
 
 
+def property_counts(requirements):
+    """Return fulfilled and open property counts for one Concept.
+
+    Merge repeated scope observations by direction. Every applicable direction
+    must have at least one answer for its property to count as fulfilled.
+    """
+    predicates = {}
+    for item in requirements:
+        directions = predicates.setdefault(item.property, {})
+        directions[item.direction] = directions.get(item.direction, False) or bool(item.links)
+    fulfilled = sum(all(answers.values()) for answers in predicates.values())
+    return fulfilled, len(predicates) - fulfilled
+
+
 def connection_score(fulfilled: int, open_count: int, links: int, target: int) -> float:
+    """Score fully answered properties against applicability and a positive minimum.
+
+    Link count is diagnostic only. Negative counts or a nonpositive target
+    raise KnowledgeError. Callers omit the factor when policy is disabled.
+    """
     if any(value < 0 for value in (fulfilled, open_count, links)):
         raise KnowledgeError("connection counts must be nonnegative")
     if target <= 0:
         raise KnowledgeError("investment.connection.target must be positive")
-    coverage = fulfilled / (fulfilled + open_count) if fulfilled + open_count else 1.0
-    breadth = (fulfilled + links) / (fulfilled + links + max(target - links, 0))
-    return coverage * breadth
+    return fulfilled / max(fulfilled + open_count, target)
 
 
 def as_datetime(value: Any, field: str) -> datetime:

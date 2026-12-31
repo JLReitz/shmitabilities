@@ -1,0 +1,8 @@
+# Model a relationship
+
+1. Write the assertion in ordinary language. Identify its subject, predicate and object. For example, a model router reports its inventory through an inventory endpoint.
+2. Look up the property and endpoint classes in the effective modules. Before introducing a property, check its [requirement](model-requirements.md) for each applicable endpoint. Check that the router and endpoint explanations independently establish those types. Declare missing terms with [ontology modules](ontology-modules.md).
+3. Link the router explanation to the endpoint explanation where the prose establishes that direction. Apply the [link rules](document-format.md#links-and-paths). Retain both paths and the expected triple. When several explanations share endpoint classes, check each source and target pair even if the report groups them under one triple. Check for unintended matches across topics.
+4. Distinguish containment, a body link and a property assertion. Compare the expected triple with asserted facts and check any inferences separately. An inferred inverse or chain alone cannot fulfill a required authored link.
+
+A Markdown link asserts a property only when its own explicit domain and range independently match the respective endpoints. Each complete declared pair must be unique. Properties without both declarations remain available for inference. Inherited constraints still apply. A narrower property entails its parent. Parent constraints alone cannot establish a narrower assertion. Never use an unanswered requirement to establish its own evidence or another assertion.

@@ -20,6 +20,7 @@ def tree_path(root: Path, path: Path) -> str:
 
 
 def reference_indexes(root: Path, document: Document) -> Iterable[Path]:
+    """Yield directory indexes from the source or tool below navigation down to the parent."""
     relative = Path(tree_path(root, document.path).lstrip("/"))
     if len(relative.parts) < 3 or relative.parts[0] not in {"sources", "tools"}:
         raise KnowledgeError(
@@ -45,6 +46,12 @@ def concept_indexes(root: Path, document: Document) -> Iterable[Path]:
 
 
 def expand_read(root: Path, paths: Iterable[Path]) -> List[Document]:
+    """Precede each Concept or Reference with its outermost ancestors first.
+
+    Emit each typed index once. Include contents for explicitly requested
+    indexes even when an earlier request already included their abstracts.
+    Raise KnowledgeError for invalid paths and missing or mistyped ancestors.
+    """
     result: List[Document] = []
     emitted_indexes: Set[Path] = set()
     for raw_path in paths:
@@ -55,7 +62,7 @@ def expand_read(root: Path, paths: Iterable[Path]) -> List[Document]:
             if path.name == "index.md"
             else load_document(path)
         )
-        if document.metadata.get("type") == "Reference":
+        if document.metadata.get("type") == "Reference" and document.metadata.get("reference_type") != "Declaration":
             for index_path in reference_indexes(root, document):
                 index_path = index_path.resolve()
                 if index_path == path or index_path in emitted_indexes:
@@ -78,7 +85,7 @@ def expand_read(root: Path, paths: Iterable[Path]) -> List[Document]:
                     )
                 )
                 emitted_indexes.add(index_path)
-        elif document.metadata.get("type") == "Concept":
+        elif document.metadata.get("type") == "Concept" or document.metadata.get("reference_type") == "Declaration":
             for index_path in concept_indexes(root, document):
                 index_path = index_path.resolve()
                 if index_path == path or index_path in emitted_indexes:
@@ -156,7 +163,13 @@ def render_read(root: Path, documents: Iterable[Document]) -> str:
             "**Tags:** " + ", ".join(str(tag) for tag in tags),
         ]
         if document_type == "Reference":
-            lines.append(str(document.metadata.get("resource", "")))
+            if document.metadata.get("reference_type") == "Declaration":
+                lines.append(
+                    f"**Declaration:** {document.metadata['id']} · {document.metadata['attribution']} · "
+                    f"{document.metadata['timestamp']}"
+                )
+            else:
+                lines.append(str(document.metadata.get("resource", "")))
             execution = _execution_metadata(document)
             if execution is not None:
                 lines.extend(

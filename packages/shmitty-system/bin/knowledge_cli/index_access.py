@@ -7,12 +7,10 @@ from typing import Any, Dict, Mapping
 
 from .catalog import build_catalog
 from .errors import KnowledgeError
-from .index_format import KnowledgeIndex, decode_index
+from .index_format import EVALUATOR_FORMAT, PARSER_FORMAT, KnowledgeIndex, decode_index
 
 
 SOURCE_SUFFIXES = frozenset({".md", ".ttl"})
-PARSER_FORMAT = "knowledge-markdown/1"
-EVALUATOR_FORMAT = "knowledge-evaluator/1"
 
 
 def require_fresh_index(root: Path) -> KnowledgeIndex:

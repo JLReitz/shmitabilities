@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from typing import Iterable
 
-from .errors import KnowledgeError
+from .errors import KnowledgeError, OperationalError
 from .measurements import measure
 
 
@@ -18,22 +18,25 @@ def _classes():
     try:
         import jpype
     except ImportError as exc:
-        raise KnowledgeError("ontology support requires JPype1") from exc
+        raise OperationalError("ontology support requires JPype1") from exc
     jar = os.environ.get("SHMIT_OWL_JAR")
     if not jar or not Path(jar).is_file():
-        raise KnowledgeError("SHMIT_OWL_JAR must name the packaged HermiT OWL API JAR")
+        raise OperationalError("SHMIT_OWL_JAR must name the packaged HermiT OWL API JAR")
     try:
         if not jpype.isJVMStarted():
             jpype.startJVM(classpath=[jar])
         return jpype.JClass
     except Exception as exc:
-        raise KnowledgeError(f"cannot start OWL API: {exc}") from exc
+        raise OperationalError(f"cannot start OWL API: {exc}") from exc
 
 
 def _ontology(graph, context: str):
     classes = _classes()
-    manager = classes("org.semanticweb.owlapi.apibinding.OWLManager").createOWLOntologyManager()
-    source_file = classes("java.io.File")
+    try:
+        manager = classes("org.semanticweb.owlapi.apibinding.OWLManager").createOWLOntologyManager()
+        source_file = classes("java.io.File")
+    except Exception as exc:
+        raise OperationalError(f"{context}: OWL API runtime is unavailable: {exc}") from exc
     try:
         import rdflib
 
@@ -83,7 +86,7 @@ def validate(root: Path, endpoints, views=None) -> None:
             except KnowledgeError:
                 raise
             except Exception as exc:
-                raise KnowledgeError(f"{root}: cannot check OWL 2 {role} profile: {exc}") from exc
+                raise OperationalError(f"{root}: cannot check OWL 2 {role} profile: {exc}") from exc
 
 
 class EntailmentSession:
@@ -104,8 +107,11 @@ class EntailmentSession:
         self._closed = False
         with measure("hermit_construction", self.scope):
             self.classes, manager, ontology = _ontology(el_graph, f"{root}: EL view")
-            self.factory = manager.getOWLDataFactory()
-            self.iri = self.classes("org.semanticweb.owlapi.model.IRI")
+            try:
+                self.factory = manager.getOWLDataFactory()
+                self.iri = self.classes("org.semanticweb.owlapi.model.IRI")
+            except Exception as exc:
+                raise OperationalError(f"{root}: cannot prepare EL reasoner: {exc}") from exc
             try:
                 self.reasoner = self.classes("org.semanticweb.HermiT.ReasonerFactory")().createReasoner(ontology)
                 try:
@@ -118,7 +124,7 @@ class EntailmentSession:
             except KnowledgeError:
                 raise
             except Exception as exc:
-                raise KnowledgeError(f"cannot start EL reasoner: {exc}") from exc
+                raise OperationalError(f"cannot start EL reasoner: {exc}") from exc
 
     def __enter__(self):
         return self
@@ -176,8 +182,10 @@ class EntailmentSession:
                     )
                 ),
             )
+        except KnowledgeError:
+            raise
         except Exception as exc:
-            raise KnowledgeError(f"EL filler subsumption check failed: {exc}") from exc
+            raise OperationalError(f"EL filler subsumption check failed: {exc}") from exc
 
     def subclass(self, child_iri: str, parent_iri: str) -> bool:
         key = ("class", child_iri, parent_iri)
@@ -191,8 +199,10 @@ class EntailmentSession:
                     )
                 ),
             )
+        except KnowledgeError:
+            raise
         except Exception as exc:
-            raise KnowledgeError(f"EL class subsumption check failed: {exc}") from exc
+            raise OperationalError(f"EL class subsumption check failed: {exc}") from exc
 
     def all_classes_subclass(self, child_iris: Iterable[str], parent_expr) -> bool:
         """Test whether known classes imply a class expression."""
@@ -210,8 +220,10 @@ class EntailmentSession:
                     )
                 ),
             )
+        except KnowledgeError:
+            raise
         except Exception as exc:
-            raise KnowledgeError(f"EL class conjunction check failed: {exc}") from exc
+            raise OperationalError(f"EL class conjunction check failed: {exc}") from exc
 
     def all_terms_subclass(self, child_iris: Iterable[str], individual_iris: Iterable[str], parent_expr) -> bool:
         """Test classes and matched individual identities against a filler."""
@@ -225,8 +237,10 @@ class EntailmentSession:
                 key,
                 lambda: self._terms_qualify(names, individuals, parent_expr),
             )
+        except KnowledgeError:
+            raise
         except Exception as exc:
-            raise KnowledgeError(f"EL individual qualification failed: {exc}") from exc
+            raise OperationalError(f"EL individual qualification failed: {exc}") from exc
 
     def _terms_qualify(self, names, individuals, parent_expr) -> bool:
         parent = self.class_expression(parent_expr)

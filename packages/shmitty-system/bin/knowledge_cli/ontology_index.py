@@ -3,14 +3,15 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Dict, Iterable, Mapping, Optional, Sequence, Set, Tuple
+from pathlib import Path, PurePosixPath
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from . import ontology_modules
 from .catalog import ParsedCatalog
 from .document import DocumentCache, load_document
 from .errors import KnowledgeError
 from .index_format import (
+    EVALUATOR_FORMAT,
     DependencyKey,
     OntologyFactRecord,
     OntologyRequirementRecord,
@@ -26,6 +27,7 @@ from .ontology import (
     Requirement,
     TermMatch,
     _build_snapshot_scoped,
+    _match,
     _rdf_modules,
 )
 from .paths import resolve_internal
@@ -61,10 +63,15 @@ def evaluate_ontology(
 ) -> OntologyEvaluation:
     """Evaluate current ontology scopes and reuse compatible stored values.
 
-    Scopes are discovered from the current catalog. A stored scope is reused
-    only when its kind, endpoints, structural source, complete component
-    dependency tuple, and upstream result fingerprints match the current
-    inputs. Rebuilt scopes evaluate through the command-scoped ontology
+    Reuse every valid result unaffected by the change. Equivalent Turtle,
+    comments and independent links leave existing results reusable. Include
+    generated topic relationships and cross-file individual evidence when
+    determining whether a result is affected. Each dependency names one
+    determining input: the evaluator identifier, per-tag ontology term
+    matches, the endpoint link evidence a scope consumes, individual-topic
+    membership, and upstream scope values. Scopes stored under a different
+    evaluator identifier are never reused. Equivalent results have
+    identical representations. Rebuilt scopes evaluate through the command-scoped ontology
     context cache. Reused and rebuilt scopes merge into one runtime snapshot
     with the same values as a cold evaluation. Reused scopes never construct a
     live reasoner context.
@@ -99,6 +106,58 @@ def evaluate_ontology(
             active.close()
 
 
+def _individual_groups(
+    root: Path,
+    catalog: ParsedCatalog,
+    contexts: OntologyContextCache,
+) -> Dict[Path, Tuple[Path, ...]]:
+    """Map each individual topic's authoritative index to its Concept documents.
+
+    An individual topic is a directory whose ``index.md`` selects a named
+    individual with ``topic_tag``. Every Concept document in that directory
+    describes the same individual, so the index is the authoritative
+    classification and the supporting documents are evidence locations for
+    that individual.
+
+    Args:
+        root: Knowledge tree root.
+        catalog: Current source and parsed-document records.
+        contexts: Command-scoped ontology context cache.
+
+    Returns:
+        Each individual topic index mapped to the sorted Concept documents
+        in its directory, including the index itself.
+    """
+    members_by_directory: Dict[str, List[str]] = {}
+    for path, record in catalog.documents.items():
+        if record.document_type != "Concept":
+            continue
+        members_by_directory.setdefault(PurePosixPath(path).parent.as_posix(), []).append(path)
+    groups: Dict[Path, Tuple[Path, ...]] = {}
+    for path in sorted(catalog.documents):
+        record = catalog.documents[path]
+        if record.document_type != "Concept" or PurePosixPath(path).name != "index.md" or path == "index.md":
+            continue
+        parts = PurePosixPath(path).parts[:-1]
+        if any(part in ("sources", "tools") for part in parts):
+            continue
+        tags = record.metadata.get("tags", [])
+        if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+            raise KnowledgeError(f"{root / path}: tags must be a list of strings")
+        tag = record.metadata.get("topic_tag")
+        if not isinstance(tag, str) or tag not in tags:
+            continue
+        terms = contexts.local_term_index(root / path)
+        iri, _ = _match(tag, terms.kinds, terms.labels, root / path)
+        if iri is None or "individual" not in terms.kinds[iri]:
+            continue
+        directory = PurePosixPath(path).parent.as_posix()
+        groups[(root / path).resolve()] = tuple(
+            sorted((root / member).resolve() for member in members_by_directory.get(directory, ()))
+        )
+    return groups
+
+
 def _evaluate(
     root: Path,
     catalog: ParsedCatalog,
@@ -109,7 +168,13 @@ def _evaluate(
     if document_cache is None:
         document_cache = DocumentCache(loader=load_document)
     ontology_modules.validate_topics(root, document_cache)
-    scopes = _discover_scopes(root, catalog)
+    individual_topics = _individual_groups(root, catalog, contexts)
+    authority_of = {
+        member: authority
+        for authority, members in individual_topics.items()
+        for member in members
+    }
+    scopes = _discover_scopes(root, catalog, individual_topics)
     if not scopes:
         return OntologyEvaluation(
             snapshot=_build_snapshot_scoped(
@@ -125,20 +190,35 @@ def _evaluate(
     records: Dict[str, OntologyScopeSnapshot] = {}
     rebuilt = []
     reused = []
-    fingerprint_cache: Dict[Tuple[Path, ...], Tuple[str, str]] = {}
+    term_cache: Dict[str, Tuple[DependencyKey, ...]] = {}
+    group_of: Dict[str, DependencyKey] = {}
+    for authority, members in individual_topics.items():
+        authority_path = authority.relative_to(root).as_posix()
+        member_paths = tuple(sorted(member.relative_to(root).as_posix() for member in members))
+        matches = _term_dependencies(catalog, root, authority_path, contexts, term_cache)
+        fingerprint = _hash_json({
+            "authority": authority_path,
+            "members": member_paths,
+            "terms": [(match.key, match.fingerprint) for match in matches],
+        })
+        for member_path in member_paths:
+            group_of[member_path] = DependencyKey("individual-topic", member_path, fingerprint)
+    fingerprint_cache: Dict[Tuple[Path, ...], str] = {}
     runtime_cache: Dict[Tuple[Tuple[str, ...], Optional[str]], OntologySnapshot] = {}
 
     for scope in scopes:
         module_paths = _module_paths(root, scope, contexts)
-        vocabulary, reasoning = _module_fingerprints(module_paths, contexts, fingerprint_cache)
+        reasoning = _module_reasoning(module_paths, contexts, fingerprint_cache)
         dependencies = _dependencies(
             root,
             catalog,
             scope,
             module_paths,
-            vocabulary,
             reasoning,
             records,
+            contexts,
+            group_of,
+            term_cache,
         )
         stored = previous.get(scope.key)
         if _reusable(stored, scope, dependencies):
@@ -160,8 +240,9 @@ def _evaluate(
                 document_cache,
                 contexts,
                 runtime_cache,
+                individual_topics,
             )
-            record = _scope_record(root, scope, dependencies, snapshot)
+            record = _scope_record(root, scope, dependencies, snapshot, authority_of)
         records[scope.key] = record
         rebuilt.append(scope.key)
 
@@ -173,7 +254,11 @@ def _evaluate(
     )
 
 
-def _discover_scopes(root: Path, catalog: ParsedCatalog) -> Tuple[_Scope, ...]:
+def _discover_scopes(
+    root: Path,
+    catalog: ParsedCatalog,
+    individual_topics: Mapping[Path, Tuple[Path, ...]],
+) -> Tuple[_Scope, ...]:
     concepts = sorted(path for path, record in catalog.documents.items() if record.document_type == "Concept")
     concept_set = set(concepts)
     adjacency: Dict[str, Set[str]] = {path: set() for path in concepts}
@@ -216,15 +301,47 @@ def _discover_scopes(root: Path, catalog: ParsedCatalog) -> Tuple[_Scope, ...]:
                 parent,
             )
         )
+    # One individual documented across files acts as a single subject: the
+    # files of an individual topic connect through their authoritative index.
+    # Scopes keep the actual documents as endpoints.
+    representative = {path: path for path in concepts}
+    for authority, members in individual_topics.items():
+        authority_path = authority.relative_to(root).as_posix()
+        if authority_path not in representative:
+            continue
+        for member in members:
+            member_path = member.relative_to(root).as_posix()
+            if member_path in representative:
+                representative[member_path] = authority_path
+    subject_adjacency: Dict[str, Set[str]] = {path: set() for path in concepts}
+    for path in concepts:
+        for target in adjacency[path]:
+            start = representative[path]
+            end = representative[target]
+            if start != end:
+                subject_adjacency[start].add(end)
+
+    reverse: Dict[str, Set[str]] = {}
+    for start, ends in subject_adjacency.items():
+        for end in ends:
+            reverse.setdefault(end, set()).add(start)
+    predecessors: Dict[str, Set[str]] = {}
     for source in concepts:
-        reachable = _reachable(source, adjacency)
-        for target in sorted(reachable - {source} - adjacency[source]):
+        origin = representative[source]
+        reachable = _reachable(origin, subject_adjacency)
+        direct = {representative[target] for target in adjacency[source]}
+        for target in sorted(reachable - {origin} - direct):
+            # An edge contributes only when its tail is reachable from the
+            # origin and its head can reach this particular target.
+            if target not in predecessors:
+                predecessors[target] = _reachable(target, reverse)
             upstream = tuple(
                 sorted(
                     _prefix_key("authored-link", start, end)
-                    for start in reachable
+                    for start in concepts
+                    if representative[start] in reachable
                     for end in adjacency[start]
-                    if end in reachable
+                    if representative[end] in predecessors[target]
                 )
             )
             scopes.append(
@@ -319,23 +436,20 @@ def _module_paths(
     return contexts.union_paths(endpoints)
 
 
-def _module_fingerprints(
+def _module_reasoning(
     module_paths: Tuple[Path, ...],
     contexts: OntologyContextCache,
-    cache: Dict[Tuple[Path, ...], Tuple[str, str]],
-) -> Tuple[str, str]:
+    cache: Dict[Tuple[Path, ...], str],
+) -> str:
     stored = cache.get(module_paths)
     if stored is not None:
         return stored
-    shared, el_graph, rl_graph = contexts.views(module_paths)
-    stored = (
-        _canonical_hash(shared),
-        _hash_json(
-            [
-                _canonical_hash(el_graph),
-                _canonical_hash(rl_graph),
-            ]
-        ),
+    _shared, el_graph, rl_graph = contexts.views(module_paths)
+    stored = _hash_json(
+        [
+            _canonical_hash(el_graph),
+            _canonical_hash(rl_graph),
+        ]
     )
     cache[module_paths] = stored
     return stored
@@ -346,27 +460,35 @@ def _dependencies(
     catalog: ParsedCatalog,
     scope: _Scope,
     module_paths: Tuple[Path, ...],
-    vocabulary: str,
     reasoning: str,
     records: Mapping[str, OntologyScopeSnapshot],
+    contexts: OntologyContextCache,
+    group_of: Mapping[str, DependencyKey],
+    term_cache: Dict[str, Tuple[DependencyKey, ...]],
 ) -> Tuple[DependencyKey, ...]:
     union_key = "|".join(_relative(root, path) for path in module_paths)
-    items = []
+    items = [DependencyKey("evaluator", "", EVALUATOR_FORMAT)]
+    if scope.kind in {"intrinsic-context", "authored-link", "structural-link"}:
+        items.extend(group_of[path] for path in scope.endpoints if path in group_of)
     if scope.kind == "concept":
         items.append(_component(catalog, scope.endpoints[0], "tags"))
-        items.append(DependencyKey("ontology-vocabulary", union_key, vocabulary))
+        items.extend(_term_dependencies(catalog, root, scope.endpoints[0], contexts, term_cache))
     elif scope.kind == "intrinsic-context":
         endpoint = scope.endpoints[0]
         items.append(_component(catalog, endpoint, "tags"))
         items.append(DependencyKey("ontology-reasoning", union_key, reasoning))
         items.append(_upstream(records, _prefix_key("concept", endpoint)))
+        # A single-endpoint scope restricts explicit links to its endpoint,
+        # so only a self link can change this result.
+        items.append(_self_links(catalog, root, endpoint))
     elif scope.kind == "authored-link":
         source, target = scope.endpoints
         items.extend(
             (
                 _component(catalog, source, "tags"),
                 _component(catalog, target, "tags"),
-                _component(catalog, source, "links"),
+                _pair_links(catalog, root, source, target),
+                _pair_links(catalog, root, target, source),
             )
         )
         items.append(DependencyKey("ontology-reasoning", union_key, reasoning))
@@ -378,7 +500,8 @@ def _dependencies(
             (
                 _component(catalog, parent, "tags"),
                 _component(catalog, child, "tags"),
-                _component(catalog, parent, "structure"),
+                _pair_links(catalog, root, parent, child),
+                _pair_links(catalog, root, child, parent),
             )
         )
         items.append(DependencyKey("ontology-reasoning", union_key, reasoning))
@@ -415,6 +538,97 @@ def _component(
     )
 
 
+def _self_links(
+    catalog: ParsedCatalog,
+    root: Path,
+    path: str,
+) -> DependencyKey:
+    """Name the fingerprint of the body links from one document to itself."""
+    _require_source(catalog, path)
+    return DependencyKey(
+        "component",
+        f"{path}:self-links",
+        _hash_json(_body_links_to(catalog, root, path, path)),
+    )
+
+
+def _pair_links(
+    catalog: ParsedCatalog,
+    root: Path,
+    source: str,
+    target: str,
+) -> DependencyKey:
+    """Name the fingerprint of the body links from one endpoint to another."""
+    _require_source(catalog, source)
+    return DependencyKey(
+        "component",
+        f"{source} -> {target}:links",
+        _hash_json(_body_links_to(catalog, root, source, target)),
+    )
+
+
+def _body_links_to(
+    catalog: ParsedCatalog,
+    root: Path,
+    source: str,
+    target: str,
+) -> Tuple[Tuple[str, str], ...]:
+    return tuple(
+        sorted(
+            (link.origin, link.target)
+            for link in catalog.documents[source].links
+            if link.origin == "body"
+            and resolve_internal(root, root / source, link.target) == root / target
+        )
+    )
+
+
+def _require_source(catalog: ParsedCatalog, path: str) -> None:
+    if path not in catalog.sources:
+        raise KnowledgeError(f"{path}: ontology scope dependency has no source fingerprint")
+
+
+def _term_dependencies(
+    catalog: ParsedCatalog,
+    root: Path,
+    path: str,
+    contexts: OntologyContextCache,
+    cache: Dict[str, Tuple[DependencyKey, ...]],
+) -> Tuple[DependencyKey, ...]:
+    """Name one fingerprint per tag through the endpoint's local term view."""
+    stored = cache.get(path)
+    if stored is not None:
+        return stored
+    terms = contexts.local_term_index(root / path)
+    items = tuple(
+        sorted(
+            (
+                _term_match_dependency(catalog, root, path, tag, terms)
+                for tag in catalog.documents[path].tags
+            ),
+            key=lambda item: item.key,
+        )
+    )
+    cache[path] = items
+    return items
+
+
+def _term_match_dependency(
+    catalog: ParsedCatalog,
+    root: Path,
+    path: str,
+    tag: str,
+    terms,
+) -> DependencyKey:
+    iri, tier = _match(tag, terms.kinds, terms.labels, root / path)
+    kind = ", ".join(sorted(terms.kinds[iri])) if iri is not None else ""
+    return DependencyKey(
+        "ontology-term",
+        f"{path}:{tag}",
+        _hash_json([iri, tier, kind]),
+    )
+
+
 def _upstream(
     records: Mapping[str, OntologyScopeSnapshot],
     key: str,
@@ -446,6 +660,7 @@ def _runtime_snapshot(
     document_cache: DocumentCache,
     contexts: OntologyContextCache,
     cache: Dict[Tuple[Tuple[str, ...], Optional[str]], OntologySnapshot],
+    individual_topics: Mapping[Path, Tuple[Path, ...]],
 ) -> OntologySnapshot:
     key = (scope.endpoints, scope.structural_source)
     stored = cache.get(key)
@@ -457,6 +672,7 @@ def _runtime_snapshot(
         root / scope.structural_source if scope.structural_source else None,
         document_cache=document_cache,
         contexts=contexts,
+        individual_topics=individual_topics,
     )
     cache[key] = stored
     return stored
@@ -467,7 +683,14 @@ def _scope_record(
     scope: _Scope,
     dependencies: Tuple[DependencyKey, ...],
     snapshot: OntologySnapshot,
+    authority_of: Mapping[Path, Path],
 ) -> OntologyScopeSnapshot:
+    # Reports read the persisted scopes directly. Keep directional
+    # owners as the merged validation snapshot, including supporting files.
+    source = (root / scope.endpoints[0]).resolve()
+    owners = {source, authority_of.get(source, source)}
+    target = (root / scope.endpoints[-1]).resolve()
+    inbound_owners = {target, authority_of.get(target, target)}
     include_terms = scope.kind in {"concept", "authored-link", "structural-link"}
     include_facts = scope.kind in {
         "intrinsic-context",
@@ -504,7 +727,7 @@ def _scope_record(
                     item.predicate,
                     item.object,
                     item.derived,
-                    item.link,
+                    item.links,
                 )
                 for item in snapshot.facts
             )
@@ -518,9 +741,12 @@ def _scope_record(
                     item.source_class,
                     item.property,
                     item.target_class,
+                    item.direction,
+                    item.question,
                     tuple(_relative(root, path) for path in item.links),
                 )
                 for item in snapshot.requirements
+                if item.concept in (inbound_owners if item.direction == "inbound" else owners)
             )
             if include_requirements
             else ()
@@ -557,7 +783,7 @@ def _chain_record(
     authored = rdf.Graph()
     for key in scope.upstream:
         for fact in records[key].facts:
-            if fact.derived or not fact.link:
+            if fact.derived or not fact.links:
                 continue
             authored.add(
                 (
@@ -578,7 +804,7 @@ def _chain_record(
                     str(predicate),
                     str(object_),
                     True,
-                    "",
+                    (),
                 )
                 for subject, predicate, object_ in closure.derived
                 if str(subject) in source_terms and str(object_) in target_terms
@@ -615,8 +841,8 @@ def _merge(
     records: Mapping[str, OntologyScopeSnapshot],
 ) -> OntologySnapshot:
     terms = set()
-    fact_links: Dict[Tuple[str, str, str, bool], Set[str]] = {}
-    requirements: Dict[Tuple[Path, str, str, str], Set[Path]] = {}
+    fact_support: Dict[Tuple[str, str, str], Tuple[bool, Set[Tuple[str, str]]]] = {}
+    requirements: Dict[Tuple[Path, str, str, str, str, str], Set[Path]] = {}
     qualifying: Dict[Path, Set[Tuple[Path, Path]]] = {}
     for record in records.values():
         if record.kind == "concept":
@@ -632,13 +858,10 @@ def _merge(
                 )
             continue
         if record.kind == "reachable-chain":
-            _merge_facts(fact_links, record.facts)
+            _merge_facts(fact_support, record.facts)
             continue
-        _merge_facts(fact_links, record.facts)
-        source = record.endpoints[0]
+        _merge_facts(fact_support, record.facts)
         for item in record.requirements:
-            if record.kind != "intrinsic-context" and item.concept != source:
-                continue
             _merge_requirement(root, requirements, item)
         if record.kind in {"authored-link", "structural-link"}:
             for item in record.qualifying_links:
@@ -658,24 +881,37 @@ def _merge(
                 key=lambda item: (item.concept, item.tag, item.term),
             )
         ),
-        tuple(OntologyFact(*key, ", ".join(sorted(links))) for key, links in sorted(fact_links.items())),
+        tuple(
+            OntologyFact(key[0], key[1], key[2], not asserted, tuple(sorted(links)))
+            for key, (asserted, links) in sorted(fact_support.items())
+        ),
         tuple(Requirement(*key, tuple(sorted(links))) for key, links in sorted(requirements.items())),
         {path: set(edges) for path, edges in sorted(qualifying.items())},
     )
 
 
 def _merge_facts(
-    fact_links: Dict[Tuple[str, str, str, bool], Set[str]],
+    fact_support: Dict[Tuple[str, str, str], Tuple[bool, Set[Tuple[str, str]]]],
     facts: Iterable[OntologyFactRecord],
 ) -> None:
+    """Merge scope facts into one entry per subject-predicate-object triple.
+
+    The triple is the whole identity: ``derived`` is not part of it. Any
+    authored attribution makes the merged triple asserted and collects every
+    structural originating link; only inference leaves an empty link set.
+    """
     for item in facts:
-        key = (item.subject, item.predicate, item.object, item.derived)
-        fact_links.setdefault(key, set()).update(part for part in item.link.split(", ") if part)
+        key = (item.subject, item.predicate, item.object)
+        asserted, links = fact_support.get(key, (False, set()))
+        if not item.derived:
+            asserted = True
+            links = links | set(item.links)
+        fact_support[key] = (asserted, links)
 
 
 def _merge_requirement(
     root: Path,
-    requirements: Dict[Tuple[Path, str, str, str], Set[Path]],
+    requirements: Dict[Tuple[Path, str, str, str, str, str], Set[Path]],
     item: OntologyRequirementRecord,
 ) -> None:
     key = (
@@ -683,6 +919,8 @@ def _merge_requirement(
         item.source_class,
         item.property,
         item.target_class,
+        item.direction,
+        item.question,
     )
     requirements.setdefault(key, set()).update((root / path).resolve() for path in item.links)
 
@@ -697,7 +935,7 @@ def _record_fingerprint(record: OntologyScopeSnapshot) -> str:
                     item.predicate,
                     item.object,
                     item.derived,
-                    item.link,
+                    [list(pair) for pair in item.links],
                 ]
                 for item in record.facts
             ],
@@ -707,6 +945,8 @@ def _record_fingerprint(record: OntologyScopeSnapshot) -> str:
                     item.source_class,
                     item.property,
                     item.target_class,
+                    item.direction,
+                    item.question,
                     list(item.links),
                 ]
                 for item in record.requirements

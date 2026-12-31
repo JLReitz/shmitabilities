@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
-from urllib.parse import urlsplit
+from typing import List, Mapping, Optional
+from urllib.parse import unquote, urlsplit
 
 from .confidence import ConfidenceResult, evaluate_document_confidence
 from .connections import (
@@ -22,6 +22,8 @@ from .ontology import (
     term_tag_matches,
 )
 from .paths import (
+    is_internal_markdown_path,
+    link_occurrences,
     markdown_path_destinations,
     markdown_targets,
     resolve_internal,
@@ -51,10 +53,10 @@ def confidence_required(
         document_cache: Command-scoped lazy document owner.
 
     Returns:
-        The root ``confidence.required`` policy value.
+        The boolean root ``confidence.required`` policy, defaulting to false.
 
     Raises:
-        KnowledgeError: The root policy is invalid.
+        KnowledgeError: The policy is malformed or the supplied value is not boolean.
     """
     if document_cache is None:
         document_cache = DocumentCache(loader=load_document)
@@ -69,10 +71,13 @@ def confidence_required(
 
 
 def reference_root(root: Path, path: Path) -> Path:
+    """Return the Reference collection root or raise KnowledgeError for an invalid location."""
     try:
         relative = path.resolve().relative_to(root.resolve())
     except ValueError as exc:
         raise KnowledgeError(f"{path}: document is outside the tree root") from exc
+    if relative.parent == Path("user/declarations"):
+        return root.resolve() / relative.parent
     if len(relative.parts) < 3 or relative.parts[0] not in {"sources", "tools"}:
         raise KnowledgeError(f"{path}: Reference is outside sources/ or tools/")
     return root.resolve() / relative.parts[0]
@@ -120,7 +125,13 @@ def _individual_tag_findings(
     findings = []
     for individual, paths in concepts.items():
         unique_paths = sorted(set(paths))
-        if len(unique_paths) > 1:
+        if len(unique_paths) > 1 and not _shared_individual_topic(
+            root,
+            document_cache,
+            contexts,
+            unique_paths,
+            individual_tags[individual],
+        ):
             findings.append(
                 Finding(
                     "tags",
@@ -129,6 +140,42 @@ def _individual_tag_findings(
                 )
             )
     return findings
+
+
+def _shared_individual_topic(
+    root: Path,
+    document_cache: DocumentCache,
+    contexts: Optional[OntologyContextCache],
+    paths: List[Path],
+    tag: str,
+) -> bool:
+    """Return whether every tagged Concept belongs to one individual topic.
+
+    Multiple Concepts may share a named individual only inside that
+    individual's topic: one directory whose ``index.md`` selects the same
+    individual with ``topic_tag``. Concepts elsewhere keep independent
+    identities and compete for the tag.
+    """
+    directories = {path.parent for path in paths}
+    if len(directories) != 1:
+        return False
+    index = next(iter(directories)) / "index.md"
+    if index not in paths:
+        return False
+    try:
+        index_document = document_cache.document(index)
+    except KnowledgeError:
+        return False
+    topic_tag = index_document.metadata.get("topic_tag")
+    if not isinstance(topic_tag, str) or topic_tag not in document_tags(index_document):
+        return False
+    try:
+        matches = term_tag_matches(root, index_document, contexts)
+    except KnowledgeError:
+        return False
+    return any(
+        item.tag == topic_tag and item.kind == "individual" for item in matches
+    )
 
 
 def tag_findings(
@@ -281,12 +328,27 @@ def source_match_findings(
 
 def metadata_findings(document: Document) -> List[Finding]:
     findings = []
+    if document.duplicate_keys:
+        findings.append(
+            Finding(
+                "frontmatter",
+                "duplicate frontmatter keys are not allowed: "
+                + ", ".join(document.duplicate_keys),
+            )
+        )
     for field in ("title", "description"):
         value = document.metadata.get(field)
         if not isinstance(value, str) or not value.strip():
             findings.append(Finding(field, f"{field} must be a non-empty string"))
     if document.metadata.get("type") == "Reference":
-        for field in ("resource", "resource_type"):
+        declaration = document.metadata.get("reference_type") == "Declaration"
+        if declaration:
+            for field in ("resource", "resource_type"):
+                if field in document.metadata:
+                    findings.append(Finding(field, "Declaration supplies its own evidence"))
+            if not document.body.strip():
+                findings.append(Finding("body", "Declaration requires the user's wording"))
+        for field in (("id", "attribution") if declaration else ("resource", "resource_type")):
             value = document.metadata.get(field)
             if not isinstance(value, str) or not value.strip():
                 findings.append(Finding(field, f"{field} must be a non-empty string"))
@@ -357,6 +419,59 @@ def subtype_findings(document: Document) -> List[Finding]:
     return findings
 
 
+def image_findings(
+    root: Path,
+    document: Document,
+    destination: Optional[str],
+) -> List[Finding]:
+    """Return findings for one embedded image destination.
+
+    Local images are support assets, not document links. Accept a local
+    image path inside the tree root, including support subdirectories.
+    Remote images and root escapes produce a finding. An unresolved
+    destination supplies no evidence and is accepted.
+
+    Args:
+        root: Knowledge tree root.
+        document: Document whose body embeds the image.
+        destination: Resolved image destination, when one exists.
+
+    Returns:
+        Each image error found for the destination.
+    """
+    if destination is None:
+        return []
+    parsed = urlsplit(destination)
+    if parsed.scheme or parsed.netloc:
+        return [
+            Finding(
+                "body",
+                f"remote image link is not allowed: {destination}",
+            )
+        ]
+    raw = unquote(parsed.path)
+    if not raw:
+        return [
+            Finding(
+                "body",
+                f"image link has no local file path: {destination}",
+            )
+        ]
+    candidate = (
+        root / raw.lstrip("/") if raw.startswith("/") else document.path.parent / raw
+    ).resolve()
+    try:
+        candidate.relative_to(root.resolve())
+    except ValueError:
+        return [
+            Finding(
+                "body",
+                f"image link escapes tree root: {destination}",
+            )
+        ]
+    return []
+
+
 def link_findings(
     root: Path,
     document: Document,
@@ -367,6 +482,11 @@ def link_findings(
     document_cache: Optional[DocumentCache] = None,
 ) -> List[Finding]:
     """Return authored-link findings for one knowledge document.
+
+    Check prohibited URLs and images independently of extraction. Enforce
+    local Markdown file destinations and section-local definitions. An
+    authored Concept link to any Concept in a strict ancestor topic is
+    invalid, including links between index abstracts.
 
     Args:
         root: Knowledge tree root.
@@ -385,7 +505,39 @@ def link_findings(
     findings = []
     if link_text is None:
         link_text = document.body + "\n" + document.contents
-    for raw in markdown_targets(link_text, definition_text):
+    # One scan supplies both prohibited-destination findings and the
+    # consumable internal destinations resolved below.
+    occurrences = link_occurrences(link_text, definition_text)
+    for occurrence in occurrences:
+        if occurrence.destination is None:
+            if occurrence.explicit_reference:
+                findings.append(
+                    Finding(
+                        "body",
+                        "reference link has no definition in this section: "
+                        + str(occurrence.label),
+                    )
+                )
+            continue
+        if occurrence.is_image:
+            findings.extend(
+                image_findings(root, document, occurrence.destination)
+            )
+            continue
+        if not is_internal_markdown_path(occurrence.destination):
+            findings.append(
+                Finding(
+                    "body",
+                    "link destination is not an internal Markdown file "
+                    "path: " + occurrence.destination,
+                )
+            )
+    for raw in (
+        occurrence.destination
+        for occurrence in occurrences
+        if not occurrence.is_image
+        and is_internal_markdown_path(occurrence.destination)
+    ):
         try:
             target = resolve_internal(root, document.path, raw)
         except KnowledgeError as exc:
@@ -442,6 +594,31 @@ def link_findings(
             )
             findings.append(Finding("body", f"{message}: {target}"))
             continue
+        if (
+            document.metadata.get("type") == "Concept"
+            and target_document.metadata.get("type") == "Concept"
+        ):
+            # The root is navigation, not a topic; only topic directories
+            # below the root prohibit ancestor Concept links.
+            target_dir = target.resolve().parent
+            try:
+                nested_parts = document.path.resolve().parent.relative_to(
+                    target_dir
+                )
+            except ValueError:
+                nested_parts = None
+            if (
+                nested_parts is not None
+                and nested_parts.parts
+                and target_dir != root.resolve()
+            ):
+                findings.append(
+                    Finding(
+                        "body",
+                        "Concept link targets a strict ancestor topic: "
+                        + str(target),
+                    )
+                )
         if forbidden_directory is not None:
             try:
                 target.resolve().relative_to(forbidden_directory.resolve())
@@ -516,8 +693,7 @@ def index_contents_findings(
     if document_cache is None:
         document_cache = DocumentCache(loader=load_document)
     linked = set()
-    definition_text = document.body + "\n" + document.contents
-    for raw in markdown_targets(document.contents, definition_text):
+    for raw in markdown_targets(document.contents):
         try:
             target = resolve_internal(root, document.path, raw)
         except KnowledgeError:
@@ -553,6 +729,30 @@ def index_contents_findings(
     return findings
 
 
+def _declaration_identity(
+    root: Path,
+    document: Document,
+    relative: Path,
+    document_ids: Optional[Mapping[str, List[str]]],
+) -> List[Finding]:
+    identifier = document.metadata.get("id")
+    if not isinstance(identifier, str) or not identifier.strip():
+        return []  # Reported by metadata_findings.
+    if document_ids is None:
+        from .catalog import build_catalog
+
+        owners = [
+            path for path, record in build_catalog(root).documents.items()
+            if record.metadata.get("id") == identifier
+        ]
+    else:
+        owners = document_ids.get(identifier, [])
+    return [
+        Finding("id", f"Declaration ID already used by {other}")
+        for other in sorted(owners) if other != relative.as_posix()
+    ]
+
+
 def verify(
     root: Path,
     document: Document,
@@ -564,6 +764,7 @@ def verify(
     contexts: Optional[OntologyContextCache] = None,
     semantic_graph: Optional[SemanticGraph] = None,
     confidence: Optional[ConfidenceResult] = None,
+    document_ids: Optional[Mapping[str, List[str]]] = None,
 ) -> List[Finding]:
     """Return conformance findings for one knowledge document.
 
@@ -577,6 +778,7 @@ def verify(
         document_cache: Command-scoped lazy document owner.
         contexts: Command-scoped ontology context owner.
         semantic_graph: Command-scoped graph for a direct confidence call.
+        document_ids: Tree-relative paths grouped by ID. Direct calls discover owners on demand.
         confidence: Command-level confidence result shared by the caller.
             A direct caller omits it so this document supplies a cold result.
 
@@ -618,8 +820,19 @@ def verify(
     findings.extend(duplicate_path_findings(root, document))
     document_type = document.metadata.get("type")
     is_index = document.path.name == "index.md"
+    try:
+        relative = document.path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return findings + [Finding("body", "document is outside the tree root")]
+    declaration = document_type == "Reference" and document.metadata.get("reference_type") == "Declaration"
+    collection = Path("user/declarations")
+    if declaration:
+        if relative.parent != collection or is_index:
+            return findings + [Finding("body", "Declaration belongs directly under user/declarations/")]
+        findings.extend(_declaration_identity(root, document, relative, document_ids))
+    elif collection in relative.parents and (relative != collection / "index.md" or document_type != "Concept"):
+        return findings + [Finding("type", "Only Declarations and the topic index belong in user/declarations/")]
     if is_index:
-        definition_text = document.body + "\n" + document.contents
         if not document.has_index_separator:
             findings.append(
                 Finding(
@@ -633,13 +846,13 @@ def verify(
                 document,
                 references_only=False,
                 link_text=document.body,
-                definition_text=definition_text,
+                definition_text=document.body,
                 forbidden_directory=document.path.parent,
                 document_cache=document_cache,
             )
         )
         findings.extend(index_contents_findings(root, document, document_cache))
-    if document_type == "Reference":
+    if document_type == "Reference" and not declaration:
         findings.extend(subtype_findings(document))
         findings.extend(source_match_findings(root, document, document_cache))
         try:
@@ -670,12 +883,12 @@ def verify(
                 document,
                 references_only=True,
                 link_text=document.contents if is_index else None,
-                definition_text=definition_text if is_index else None,
+                definition_text=document.contents if is_index else None,
                 document_cache=document_cache,
             )
         )
         return findings
-    if document_type != "Concept":
+    if document_type != "Concept" and not declaration:
         return findings + [Finding("type", "target must be a Concept or Reference document")]
     for topic_index in concept_indexes(root, document):
         if topic_index.resolve() == document.path.resolve():
@@ -698,13 +911,15 @@ def verify(
                 )
         except KnowledgeError as exc:
             findings.append(Finding("body", str(exc)))
+    if declaration:
+        return findings + link_findings(root, document, references_only=True, document_cache=document_cache)
     findings.extend(
         link_findings(
             root,
             document,
             references_only=False,
             link_text=document.contents if is_index else None,
-            definition_text=definition_text if is_index else None,
+            definition_text=document.contents if is_index else None,
             document_cache=document_cache,
         )
     )

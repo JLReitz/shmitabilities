@@ -1,0 +1,9 @@
+# Declare a required relationship
+
+1. Ask what a reader needs to understand or use the subject. Select questions within scope that require a relationship. Include questions already answered when the relationship remains necessary.
+2. Choose the owner using [subject scope](model-subjects.md). A requirement for a particular host's inventory belongs to that host. A requirement on the topic class reaches every descendant.
+3. Specify the property, direction and qualifying class or named individual. Ask which endpoint reports this router's inventory. Check whether an existing endpoint explanation and a qualifying link already answer it.
+4. Declare an `owl:ObjectProperty` with explicit `rdfs:domain` and `rdfs:range` in [ontology modules](ontology-modules.md). Use Shared for independent link qualification. Check subclasses, classified individuals and every conjunct of a multiple domain or range.
+5. Ask which endpoint needs an answer. Write one nonempty `sk:outbound` question when a domain Concept needs a target. Write one `sk:inbound` question when a range Concept needs a source. Include both when each endpoint needs the relationship. Every complete property needs at least one direction. Leave incomplete inference vocabulary unannotated. Comments explain the property. Logical restrictions constrain reasoning. Neither creates a question.
+6. Predict checklist owners and qualifying links. One explicit link can answer both endpoints. A Concept matching both selectors needs evidence in each requested direction. An immediate structural child can answer its parent’s outbound question only. Preserve actual authored paths across supporting documents.
+7. Track two goals per Concept. Identify three distinct applicable properties and fully answer three. Count a property once even with several links. Keep each direction visible until answered. Continue identifying meaningful relationships beyond three and leave unsupported questions open.

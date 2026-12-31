@@ -67,9 +67,12 @@ async function inspectProject(cwd) {
 /**
  * Inspect the registered workspace and Git project for an absolute working directory.
  *
+ * A missing registry gives the same result as an empty registry. Git discovery still runs.
+ *
  * @param cwd - Absolute working directory to inspect.
  * @param home - Absolute home directory that contains the workspace registry.
  * @returns The independently identified workspace and project results.
+ * @throws If paths are relative, an existing registry is unreadable or Git inspection fails.
  */
 export async function inspectShmittyContext(cwd, home) {
     if ((!path.isAbsolute(cwd)) || (!path.isAbsolute(home))) {
@@ -85,6 +88,8 @@ export async function inspectShmittyContext(cwd, home) {
 }
 /**
  * Format Shmitty filesystem context as model guidance.
+ * Preserve literal guidance and whitespace across clients. Include "This is the main checkout."
+ * for the main checkout or "This is a linked worktree." and version control guidance otherwise.
  *
  * @param context - Identified workspace and project results.
  * @returns Guidance blocks separated by one blank line, or an empty string when no result exists.

@@ -10,7 +10,7 @@ ROLE_SOURCES = (
 
 
 def _shared_declaration(triple, rdf):
-    return triple[1] in (rdf.RDFS.label, rdf.RDFS.comment) or (
+    return triple[1] in (rdf.RDFS.label, rdf.RDFS.comment, rdf.URIRef("urn:shmitty:knowledge:outbound"), rdf.URIRef("urn:shmitty:knowledge:inbound")) or (
         triple[1] == rdf.RDF.type
         and triple[2]
         in (
@@ -56,4 +56,40 @@ def write_role_ontology(root):
         graph.add((node, role_property, rdf.Literal(role)))
     (root / "ontology.ttl").write_text(
         graph.serialize(format="turtle"), encoding="utf-8"
+    )
+
+
+def concept(path: Path, tags, body=""):
+    path.write_text("---\ntype: Concept\ntitle: Example\n"
+                    + "tags: [" + ", ".join(tags) + "]\n---\n"
+                    + body, encoding="utf-8")
+
+
+PREFIXES = """\
+@prefix ex: <https://example.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sk: <urn:shmitty:knowledge:> .
+"""
+
+
+def prepare(root, vocabulary, requirements="", inference=""):
+    for filename, body in (
+        ("shared.ttl", vocabulary),
+        ("requirements.ttl", requirements),
+        ("inferences.ttl", inference),
+    ):
+        (root / filename).write_text(PREFIXES + body)
+    write_role_ontology(root)
+
+
+def axiom(subject, predicate, target, role):
+    return (
+        f"{subject} {predicate} {target} .\n"
+        "[] a owl:Axiom ; "
+        f"owl:annotatedSource {subject} ; "
+        f"owl:annotatedProperty {predicate} ; "
+        f"owl:annotatedTarget {target} ; "
+        f'sk:role "{role}" .\n'
     )

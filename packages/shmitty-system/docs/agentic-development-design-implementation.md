@@ -1,7 +1,8 @@
-# shmitty-brainstorming
+# Agentic development design and implementation
 
-`shmitty-brainstorming` converts a rough idea into a tracker-backed design and implementation plan.
-Its outputs are confirmed decisions, supporting evidence, and implementation steps.
+Open the [task directory](context-for-task.md) for the idea and read `idea.md`. The local tracker
+shows which choices still block implementation. `shmitty-brainstorming` connects each choice
+to [supporting evidence](research-and-evidence-gathering.md) and the [project changes](context-for-projects.md) it constrains.
 
 ## Contents
 

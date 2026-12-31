@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from shmitty_core.frontmatter import (
     load_frontmatter,
@@ -23,6 +23,7 @@ class Document:
     body: str
     contents: str = ""
     has_index_separator: bool = False
+    duplicate_keys: Tuple[str, ...] = ()
 
     @property
     def concept_body(self) -> str:
@@ -56,6 +57,7 @@ def load_document(path: Path) -> Document:
         body=body,
         contents=contents,
         has_index_separator=has_index_separator,
+        duplicate_keys=parsed.duplicate_keys,
     )
 
 

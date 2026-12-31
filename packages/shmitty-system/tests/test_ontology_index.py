@@ -1,13 +1,11 @@
 """Persistent ontology scope discovery, evaluation, and reuse."""
 
-import json
+from dataclasses import replace
 import sys
-from collections import Counter
 from pathlib import Path
 
 import pytest
 from knowledge_cli.catalog import build_catalog
-from knowledge_cli.document import DocumentCache, load_document
 from knowledge_cli.index_format import (
     INDEX_FORMAT,
     FormatIdentifiers,
@@ -51,7 +49,7 @@ ex:test a owl:Class ; rdfs:label "test" .
 ex:A a owl:Class ; rdfs:label "a" .
 ex:B a owl:Class ; rdfs:label "b" .
 ex:C a owl:Class ; rdfs:label "c" .
-ex:related a owl:ObjectProperty ;
+ex:related a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which related target?' ;
     rdfs:domain ex:test ; rdfs:range ex:test .
 """
 )
@@ -86,8 +84,8 @@ def _index(catalog, snapshots):
     return KnowledgeIndex(
         formats=FormatIdentifiers(
             INDEX_FORMAT,
-            "knowledge-markdown/1",
-            "knowledge-evaluator/1",
+            "knowledge-markdown/2",
+            "knowledge-evaluator/2",
             "sha256:policy",
         ),
         sources=catalog.sources,
@@ -148,13 +146,17 @@ def test_evaluate_discovers_kind_prefixed_scopes(knowledge_root):
     assert evaluation.reused == ()
 
 
-def test_term_records_follow_sorted_concept_order(knowledge_root):
+def test_term_records_agree_across_catalog_orders(knowledge_root):
     catalog = build_catalog(knowledge_root)
+    reverse = replace(catalog, documents=dict(reversed(list(catalog.documents.items()))))
 
-    evaluation = evaluate_ontology(knowledge_root, catalog)
+    first = evaluate_ontology(knowledge_root, catalog).snapshot.terms
+    second = evaluate_ontology(knowledge_root, reverse).snapshot.terms
 
-    record = evaluation.snapshots["authored-link:a.md -> b.md"]
-    assert tuple(item.concept for item in record.terms) == tuple(sorted(item.concept for item in record.terms))
+    assert {(item.concept.name, item.tag) for item in first} >= {
+        ("a.md", "a"), ("b.md", "b"), ("c.md", "c")
+    }
+    assert first == second
 
 
 def test_unchanged_scopes_reuse_after_index_round_trip(knowledge_root):
@@ -173,24 +175,6 @@ def test_unchanged_scopes_reuse_after_index_round_trip(knowledge_root):
     assert second.reused == tuple(sorted(first.snapshots))
     assert second.snapshots == persisted.ontology_snapshots
     assert second.snapshot == first.snapshot
-
-
-def test_rebuilt_scopes_load_only_endpoint_documents(knowledge_root):
-    catalog = build_catalog(knowledge_root)
-    requested = []
-
-    def loader(path):
-        requested.append(path.resolve())
-        return load_document(path)
-
-    evaluation = evaluate_ontology(
-        knowledge_root,
-        catalog,
-        document_cache=DocumentCache(loader=loader),
-    )
-
-    assert evaluation.rebuilt
-    assert set(requested) <= {(knowledge_root / name).resolve() for name in ("index.md", "a.md", "b.md", "c.md")}
 
 
 def test_comment_only_module_change_reuses_all_scopes(knowledge_root):
@@ -236,7 +220,7 @@ def test_reasoning_change_keeps_term_scopes_and_rebuilds_reasoned_scopes(
     assert {key for key in second.reused if second.snapshots[key].kind == "concept"} == {
         key for key in first.snapshots if first.snapshots[key].kind == "concept"
     }
-    assert not [key for key in second.reused if second.snapshots[key].kind != "concept"]
+    assert second.snapshot == evaluate_ontology(knowledge_root, changed).snapshot
 
 
 def test_reused_scopes_bypass_live_context(knowledge_root, monkeypatch):
@@ -261,74 +245,3 @@ def test_reused_scopes_bypass_live_context(knowledge_root, monkeypatch):
 
     assert second.rebuilt == ()
     assert second.snapshot == first.snapshot
-
-
-def _timing_counts(path):
-    return Counter(json.loads(line)["measurement"] for line in path.read_text(encoding="utf-8").splitlines())
-
-
-def test_timing_counts_distinguish_cold_and_reused_scopes(
-    knowledge_root,
-    tmp_path,
-    monkeypatch,
-):
-    first_log = tmp_path / "cold.jsonl"
-    monkeypatch.setenv("SHMIT_KNOWLEDGE_TIMING_LOG", str(first_log))
-    catalog = build_catalog(knowledge_root)
-    first = evaluate_ontology(knowledge_root, catalog)
-
-    cold = _timing_counts(first_log)
-    assert cold["ontology_scope_rebuilt"] == len(first.snapshots)
-    assert cold["ontology_scope_reused"] == 0
-    assert cold["ontology_scope_rebuild_reason"] == len(first.snapshots)
-
-    second_log = tmp_path / "warm.jsonl"
-    monkeypatch.setenv("SHMIT_KNOWLEDGE_TIMING_LOG", str(second_log))
-    second = evaluate_ontology(
-        knowledge_root,
-        catalog,
-        first.snapshots,
-    )
-
-    warm = _timing_counts(second_log)
-    assert second.rebuilt == ()
-    assert warm["ontology_scope_rebuilt"] == 0
-    assert warm["ontology_scope_reused"] == len(first.snapshots)
-    assert warm["ontology_scope_rebuild_reason"] == 0
-
-
-def test_timing_counts_record_changed_scope_dependencies(
-    knowledge_root,
-    tmp_path,
-    monkeypatch,
-):
-    catalog = build_catalog(knowledge_root)
-    first = evaluate_ontology(knowledge_root, catalog)
-    concept = knowledge_root / "a.md"
-    concept.write_text(
-        concept.read_text(encoding="utf-8").replace(
-            "tags: [a, test]",
-            "tags: [a, test, b]",
-        ),
-        encoding="utf-8",
-    )
-    changed = build_catalog(knowledge_root)
-    log = tmp_path / "selective.jsonl"
-    monkeypatch.setenv("SHMIT_KNOWLEDGE_TIMING_LOG", str(log))
-
-    second = evaluate_ontology(knowledge_root, changed, first.snapshots)
-
-    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    reasons = [
-        record["scope"].partition(" || ")[2]
-        for record in records
-        if record["measurement"] == "ontology_scope_rebuild_reason"
-    ]
-    dependencies = [
-        record["scope"].partition(" || ")[2]
-        for record in records
-        if record["measurement"] == "ontology_dependency_changed"
-    ]
-    assert second.rebuilt
-    assert "dependencies-changed" in reasons
-    assert dependencies

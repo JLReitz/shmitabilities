@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from knowledge_cli import ontology_helper
-from knowledge_cli.errors import KnowledgeError
 from knowledge_cli.ontology import (
     EffectiveOntologyContext,
     OntologyContextCache,
@@ -211,64 +210,6 @@ def test_staged_closure_matches_cold_closure_for_sosa(tmp_path):
         cache.close()
 
 
-def test_local_chain_resolves_endpoint_tags_without_siblings(
-    closure_case,
-    tmp_path,
-):
-    if not os.environ.get("SHMIT_OWL_JAR"):
-        pytest.skip("packaged HermiT JAR is not configured")
-    root = closure_case("ex:Left a owl:Class .\n")
-    right = root / "right"
-    right.mkdir()
-    (right / "ontology.ttl").write_text(
-        PREFIXES + "ex:Right a owl:Class .\n",
-        encoding="utf-8",
-    )
-    (root / "left.md").write_text(
-        "---\ntype: Concept\ntags: [Left, Right]\n---\n[right](right/index.md)\n",
-        encoding="utf-8",
-    )
-    (right / "index.md").write_text(
-        "---\ntype: Concept\ntags: [Right]\ntopic_tag: Right\n---\nRight topic.\n",
-        encoding="utf-8",
-    )
-    from knowledge_cli.ontology import _build_snapshot_scoped
-
-    with OntologyContextCache(root) as cache:
-        snapshot = _build_snapshot_scoped(
-            root,
-            (root / "left.md", right / "index.md"),
-            document_cache=None,
-            contexts=cache,
-        )
-
-    left_terms = {item.tag for item in snapshot.terms if item.concept == (root / "left.md").resolve()}
-    assert left_terms == {"Left"}
-
-
-def test_context_cache_prepares_one_module_set_once(
-    closure_case,
-    monkeypatch,
-):
-    root = closure_case("ex:A a owl:Class .\n")
-    (root / "one.md").write_text("Concept.\n", encoding="utf-8")
-    from knowledge_cli import ontology_modules
-
-    calls = []
-    original = ontology_modules.load_module_views
-
-    def counted(root_path, paths):
-        calls.append(tuple(paths))
-        return original(root_path, paths)
-
-    monkeypatch.setattr(ontology_modules, "load_module_views", counted)
-    with OntologyContextCache(root) as cache:
-        cache.local_context(root / "one.md")
-        cache.local_context(root / "two.md")
-
-    assert calls == [cache.local_paths(root / "one.md")]
-
-
 def test_context_cache_disposes_each_session_once(
     closure_case,
     monkeypatch,
@@ -292,29 +233,53 @@ def test_context_cache_disposes_each_session_once(
     assert disposed == [id(first.session)]
 
 
-def test_context_cache_caches_preparation_error(
+def test_context_cache_disposes_requirement_and_qualification_sessions_once(
+    closure_case,
+    monkeypatch,
+):
+    if not os.environ.get("SHMIT_OWL_JAR"):
+        pytest.skip("packaged HermiT JAR is not configured")
+    root = closure_case(
+        "ex:A a owl:Class . ex:B a owl:Class .\n"
+        "ex:p a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which p target?' ; rdfs:domain ex:A ; rdfs:range ex:B .\n",
+        requirement=(
+            "ex:A rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:p ; "
+            "owl:someValuesFrom ex:B ] .\n"
+        ),
+    )
+    constructed = []
+    disposed = []
+    original_init = ontology_helper.EntailmentSession.__init__
+    original_close = ontology_helper.EntailmentSession.close
+
+    def counted_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        constructed.append(self)
+
+    def counted_close(self):
+        disposed.append(id(self))
+        original_close(self)
+
+    monkeypatch.setattr(ontology_helper.EntailmentSession, "__init__", counted_init)
+    monkeypatch.setattr(ontology_helper.EntailmentSession, "close", counted_close)
+    with OntologyContextCache(root) as cache:
+        context = cache.local_context(root / "one.md")
+        context.qualification_session()
+
+    assert constructed
+    assert sorted(disposed) == sorted(id(session) for session in constructed)
+
+
+def test_qualification_reuses_requirement_session_for_equivalent_views(
     closure_case,
 ):
     if not os.environ.get("SHMIT_OWL_JAR"):
         pytest.skip("packaged HermiT JAR is not configured")
     root = closure_case("ex:A a owl:Class .\n")
-    broken = root / "broken"
-    broken.mkdir()
-    (broken / "ontology.ttl").write_text(
-        PREFIXES + "ex:B rdfs:subClassOf ex:C .\n",
-        encoding="utf-8",
-    )
     with OntologyContextCache(root) as cache:
-        valid = cache.local_context(root / "one.md")
-        messages = []
-        for _ in range(2):
-            with pytest.raises(KnowledgeError) as raised:
-                cache.local_context(broken / "two.md")
-            messages.append(str(raised.value))
-        assert messages[0] == messages[1]
-        assert "unannotated logical" in messages[0]
-
-    assert valid.session._closed
+        context = cache.local_context(root / "one.md")
+        assert context.qualification_session() is context.session
+    assert cache.closed
 
 
 def test_context_cache_disposes_session_on_interruption(

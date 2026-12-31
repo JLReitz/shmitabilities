@@ -35,7 +35,7 @@ Standing documentation describes capabilities at the component and interaction l
 
 Organize standing documentation by package. The root package uses `docs/`; each package under `packages/` MUST contain its technical documentation in its own `docs/` directory. Place cross-package architecture and repository-wide procedures in the root package documentation.
 
-Each package documentation directory MUST contain `index.md`. Maintain the root `docs/index.md` as the repository entry point with links to package documentation indexes. Group related subjects within each package; use one document per skill for skill design and responsibilities.
+Each package documentation directory MUST contain `index.md`. Maintain the root `docs/index.md` as the repository entry point with links to package documentation indexes. Group related subjects within each package. For Shmitty System, use one document per feature and explain how skills, tools and shared artifacts provide it. Other packages use one document per skill for skill design and responsibilities.
 
 Each human-facing standing document MUST contain a table of contents linked to its sections. `AGENTS.md` MUST NOT contain a table of contents. Each directory index MUST also link its documents and child documentation directories. Update tables of contents and incoming links in the same change as document headings, contents, or locations.
 
@@ -81,6 +81,10 @@ For each external integration, document:
 - which component owns configuration, persistence, lifecycle, and validation.
 
 Reusable skills and documents MUST depend on the integration contract rather than a selected implementation unless that implementation is an intrinsic dependency. Put environment-specific selections in the governing agent or workspace instructions.
+
+### Formatted output
+
+Display each formatted CLI and hook output template in the owning package's standing documentation. Show each variant in a preformatted block with placeholders for variable data, its trigger and destination. Describe intentional silence. Assert exact hook output, including whitespace and line breaks, at the client boundary. Keep the templates and tests synchronized with the owning contracts.
 
 ### Change consistency
 

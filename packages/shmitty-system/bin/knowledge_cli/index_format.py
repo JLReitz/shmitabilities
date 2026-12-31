@@ -6,6 +6,12 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 INDEX_FORMAT = "shmitty-knowledge-index/1"
+PARSER_FORMAT = "knowledge-markdown/2"
+EVALUATOR_FORMAT = "knowledge-evaluator/5"
+# The stored fact record replaced the joined ``link`` display string with
+# ``links`` root-relative source/target pairs. Records carrying the former
+# field name are incompatible and must be rebuilt through validate.
+LEGACY_FACT_LINK_FIELD = "link"
 ONTOLOGY_SCOPE_KINDS = frozenset(
     {
         "concept",
@@ -131,13 +137,19 @@ class OntologyTerm:
 
 @dataclass(frozen=True)
 class OntologyFactRecord:
-    """Store one scope ontology fact."""
+    """Store one scope ontology fact.
+
+    ``links`` pairs each originating source document with its target using
+    root-relative paths, the same shape as :class:`QualifyingLinkRecord`.
+    Renderers join the pairs into the display string; stored values never
+    encode a joined string.
+    """
 
     subject: str
     predicate: str
     object: str
     derived: bool
-    link: str
+    links: Tuple[Tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -148,6 +160,8 @@ class OntologyRequirementRecord:
     source_class: str
     property: str
     target_class: str
+    direction: str
+    question: str
     links: Tuple[str, ...]
 
 
@@ -199,7 +213,7 @@ def encode_index(index: KnowledgeIndex) -> bytes:
         index: Complete persistent index value.
 
     Returns:
-        JSON with sorted object keys and stable collection order.
+        Identical UTF-8 bytes for semantically identical complete values.
 
     Raises:
         IndexFormatError: A value cannot be represented by the index format.
@@ -226,7 +240,9 @@ def decode_index(encoded: bytes) -> KnowledgeIndex:
         encoded: UTF-8 JSON bytes from an index artifact.
 
     Returns:
-        The decoded index value.
+        The decoded index value. Accept unknown fields at every record
+        level in supported formats. Their retention is unspecified. Required
+        fields, identifiers and known value types remain checked.
 
     Raises:
         IndexFormatError: The bytes are not UTF-8, the JSON is malformed, the
@@ -328,7 +344,7 @@ def _decode_snapshots(value: Any) -> Dict[str, OntologyScopeSnapshot]:
             endpoints=_string_tuple(item["endpoints"], f"{path}.endpoints"),
             structural_source=_optional_string(item["structural_source"], f"{path}.structural_source"),
             terms=_record_tuple(item["terms"], OntologyTerm, f"{path}.terms"),
-            facts=_record_tuple(item["facts"], OntologyFactRecord, f"{path}.facts"),
+            facts=_fact_records(item["facts"], f"{path}.facts"),
             requirements=_record_tuple(
                 item["requirements"],
                 OntologyRequirementRecord,
@@ -414,6 +430,37 @@ def _record_tuple(
     return tuple(result)
 
 
+def _fact_records(value: Any, path: str) -> Tuple[OntologyFactRecord, ...]:
+    result = []
+    for index, raw in enumerate(_array(value, path)):
+        item_path = f"{path}[{index}]"
+        item = _object(raw, item_path)
+        if LEGACY_FACT_LINK_FIELD in item:
+            raise IndexFormatError(
+                f"{item_path}: incompatible stored ontology fact record: "
+                f"{LEGACY_FACT_LINK_FIELD!r} was replaced by 'links' source/target pairs; "
+                "run knowledge-cli validate to rebuild the index"
+            )
+        _fields(item, set(OntologyFactRecord.__annotations__), item_path)
+        links = []
+        for pair_index, pair in enumerate(_array(item["links"], f"{item_path}.links")):
+            pair_path = f"{item_path}.links[{pair_index}]"
+            values = _array(pair, pair_path)
+            if len(values) != 2:
+                raise IndexFormatError(f"{pair_path}: expected two paths")
+            links.append((_string(values[0], pair_path), _string(values[1], pair_path)))
+        result.append(
+            OntologyFactRecord(
+                subject=_string(item["subject"], f"{item_path}.subject"),
+                predicate=_string(item["predicate"], f"{item_path}.predicate"),
+                object=_string(item["object"], f"{item_path}.object"),
+                derived=_boolean(item["derived"], f"{item_path}.derived"),
+                links=tuple(links),
+            )
+        )
+    return tuple(result)
+
+
 def _qualifying_links(value: Any, path: str) -> Tuple[QualifyingLinkRecord, ...]:
     result = []
     for index, raw in enumerate(_array(value, path)):
@@ -446,15 +493,9 @@ def _string_map(value: Any, path: str) -> Dict[str, str]:
 
 def _fields(value: Mapping[str, Any], expected: set, path: str) -> None:
     actual = set(value)
-    if actual != expected:
-        missing = sorted(expected - actual)
-        unknown = sorted(actual - expected)
-        details = []
-        if missing:
-            details.append("missing " + ", ".join(missing))
-        if unknown:
-            details.append("unknown " + ", ".join(unknown))
-        raise IndexFormatError(f"{path}: invalid fields: {'; '.join(details)}")
+    missing = sorted(expected - actual)
+    if missing:
+        raise IndexFormatError(f"{path}: invalid fields: missing " + ", ".join(missing))
 
 
 def _object(value: Any, path: str) -> Dict[str, Any]:

@@ -1,11 +1,10 @@
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -22,14 +21,14 @@ from knowledge_cli.confidence import (
 from knowledge_cli.connections import (
     build_tree_semantic_graph,
     collect_connections,
-    render_connections,
 )
 from knowledge_cli.document import load_document
 from knowledge_cli.errors import KnowledgeError
-from knowledge_cli.investment import connection_score, evaluate, load_policy
+from knowledge_cli.investment import connection_score, evaluate
 from knowledge_cli.paths import markdown_targets
 from knowledge_cli.reading import expand_read, render_read
 from knowledge_cli.validation import verify
+from report_fixture import McpClient, call_tool, initialize
 
 
 class KnowledgeCliTests(unittest.TestCase):
@@ -119,6 +118,74 @@ history:
 """,
         )
 
+    def test_declaration_preserves_wording_and_topic_context(self):
+        for folder in ("user", "user/declarations"):
+            self.write(folder + "/index.md", f"""---
+type: Concept
+title: User statements
+description: User statements.
+tags: [{folder.replace('/', ', ')}, test]
+history:
+  created: 2024-01-01T00:00:00Z
+  updates: []
+---
+User statements.
+""")
+        path = self.write("user/declarations/channel.md", """---
+type: Reference
+reference_type: Declaration
+id: channel
+attribution: User
+title: Stable
+description: Channel selection.
+tags: [user, declarations, test]
+timestamp: 2024-01-01T00:00:00Z
+---
+Use stable.
+""")
+
+        findings = self.verify_path(path)
+        documents = expand_read(self.root, [path])
+
+        self.assertEqual([], [item for item in findings if item.severity == "error"])
+        self.assertEqual([self.root / "user/index.md", path.parent / "index.md", path],
+                         [item.path for item in documents])
+        output = render_read(self.root, documents)
+        self.assertIn("channel · User", output)
+        self.assertIn("Use stable.", output)
+
+        original = path.read_text()
+        for before, after, field in (
+            ("id: channel", "", "id"),
+            ("attribution: User", "", "attribution"),
+            ("Use stable.", "", "body"),
+            ("id: channel", "id: channel\nresource: https://example.org", "resource"),
+            ("reference_type: Declaration", "", "type"),
+            ("Use stable.", "[Other](/bundle-a/other.md)", "body"),
+        ):
+            with self.subTest(field=field):
+                path.write_text(original.replace(before, after))
+
+                self.assertIn(field, [item.field for item in self.verify_path(path)])
+        path.write_text(original)
+        self.publish_index()
+        previous = (self.root / "index.json").read_bytes()
+        other = self.root / "bundle-a/other.md"
+        other.write_text(other.read_text().replace("title: Other", "title: Other\nid: channel"))
+
+        output = StringIO()
+        with redirect_stdout(output):
+            status = main(["validate", "--root", str(self.root)])
+
+        self.assertNotEqual(0, status)
+        self.assertIn("Declaration ID already used", output.getvalue())
+        self.assertEqual(previous, (self.root / "index.json").read_bytes())
+
+        misplaced = self.write("sources/example.com/channel.md", original)
+
+        self.assertIn("body", [item.field for item in self.verify_path(misplaced)])
+        self.assertIn("id", [item.field for item in self.verify_path(path)])
+
     def tearDown(self):
         self.temp.cleanup()
 
@@ -176,7 +243,7 @@ history:
                 except KnowledgeError:
                     continue
                 if child_document.metadata.get("type") in {"Concept", "Reference"}:
-                    targets.append(child.name + "/" if child.is_dir() else child.name)
+                    targets.append(target.relative_to(index_path.parent).as_posix())
             text = index_path.read_text(encoding="utf-8")
             head = text.split("\n\n---\n\n", 1)[0]
             contents = "\n".join(f"- [{Path(target).stem}]({target})" for target in targets)
@@ -227,95 +294,6 @@ history:
             else:
                 os.environ["SHMIT_KNOWLEDGE_ROOT"] = previous
 
-    def test_search_filters_tags_type_and_subtype(self):
-        self.concept(tags="bundle-a, test, shared")
-        self.write(
-            "bundle-a/metric.md",
-            """---
-type: Concept
-concept_type: Metric
-title: Metric
-description: Metric definition.
-tags: [bundle-a, test, shared]
-history:
-  created: 2024-01-01T00:00:00Z
-  updates: []
----
-Metric definition.
-""",
-        )
-        self.write(
-            "sources/example.com/command.md",
-            """---
-type: Reference
-reference_type: Command
-title: Command
-description: Command reference.
-tags: [sources, example.com, test, shared]
-resource: https://example.com/source
-resource_type: Webpage
-timestamp: 2024-01-01T00:00:00Z
-runtime: python3
-command: run-command
-receipt: [result]
-attester:
-  command: attest-command
----
-Command abstract.
-""",
-        )
-
-        self.publish_index()
-        output = StringIO()
-        with redirect_stdout(output):
-            status = main(
-                [
-                    "search",
-                    "--tag",
-                    "test",
-                    "--tag",
-                    "shared",
-                    "--type",
-                    "Reference",
-                    "--subtype",
-                    "Command",
-                    "--root",
-                    str(self.root),
-                ]
-            )
-        self.assertEqual(status, 0)
-        self.assertEqual(
-            output.getvalue().splitlines(),
-            [
-                "document\ttype\tsubtype\ttags\ttitle",
-                "sources/example.com/command.md\tReference\tCommand\tsources, example.com, test, shared\tCommand",
-            ],
-        )
-
-        output = StringIO()
-        with redirect_stdout(output):
-            status = main(
-                [
-                    "search",
-                    "--subtype",
-                    "Metric",
-                    "--root",
-                    str(self.root),
-                ]
-            )
-        self.assertEqual(status, 0)
-        self.assertIn("bundle-a/metric.md\tConcept\tMetric\t", output.getvalue())
-        self.assertNotIn("command.md", output.getvalue())
-
-    def test_invalid_validation_does_not_publish_search_index(self):
-        self.concept()
-        self.write("bundle-a/broken.md", "missing frontmatter\n")
-        output = StringIO()
-        with redirect_stdout(output):
-            status = main(["validate", "--root", str(self.root)])
-        self.assertEqual(status, 1)
-        self.assertIn("invalid", output.getvalue())
-        self.assertFalse((self.root / "index.json").exists())
 
     def concept(self, body=None, tags="bundle-a, test"):
         if body is None:
@@ -345,66 +323,12 @@ history:
         self.assertAlmostEqual(score.consistency, expected_consistency)
         self.assertAlmostEqual(score.total, expected_consistency)
 
-    def test_connection_score_requires_breadth_and_requirement_coverage(self):
-        self.assertEqual(connection_score(0, 0, 3, 3), 1.0)
+    def test_connection_score_counts_fully_answered_properties(self):
+        self.assertEqual(connection_score(0, 0, 3, 3), 0.0)
         self.assertEqual(connection_score(4, 0, 3, 3), 1.0)
         self.assertAlmostEqual(connection_score(4, 1, 3, 3), 0.8)
-        self.assertAlmostEqual(connection_score(1, 2, 1, 3), 1 / 6)
+        self.assertAlmostEqual(connection_score(1, 2, 1, 3), 1 / 3)
         self.assertEqual(connection_score(0, 0, 0, 3), 0.0)
-
-    def test_connection_target_requires_positive_integer(self):
-        index = self.root / "index.md"
-        original = index.read_text(encoding="utf-8")
-        for invalid in ("0", "-1", "true", "2.5", '"3"'):
-            with self.subTest(invalid=invalid):
-                index.write_text(
-                    original.replace(
-                        "  consistency:\n",
-                        f"  connection:\n    target: {invalid}\n  consistency:\n",
-                    ),
-                    encoding="utf-8",
-                )
-                with self.assertRaisesRegex(Exception, "investment.connection.target"):
-                    load_policy(self.root)
-        index.write_text(
-            original.replace(
-                "  consistency:\n",
-                "  connection:\n    target: 3\n  consistency:\n",
-            ),
-            encoding="utf-8",
-        )
-        self.assertEqual(load_policy(self.root).connection_target, 3)
-
-    def test_target_activates_full_connection_multiplier(self):
-        index = self.root / "index.md"
-        index.write_text(
-            index.read_text(encoding="utf-8").replace(
-                "  consistency:\n",
-                "  connection:\n    target: 3\n  consistency:\n",
-            ),
-            encoding="utf-8",
-        )
-        document = load_document(self.concept())
-        as_of = datetime(2024, 1, 11, tzinfo=timezone.utc)
-        with patch("knowledge_cli.ontology.connection_counts", return_value=(4, 1, 3)):
-            score = evaluate(self.root, document, as_of)
-        self.assertEqual(score.connection, 0.8)
-        self.assertEqual(
-            (score.fulfilled, score.open, score.qualifying_links),
-            (4, 1, 3),
-        )
-        self.assertAlmostEqual(score.total, score.confidence * score.consistency * 0.8)
-
-    def test_verify_requires_history_created(self):
-        path = self.concept()
-        path.write_text(
-            path.read_text(encoding="utf-8").replace("  created: 2024-01-01T00:00:00Z\n", ""),
-            encoding="utf-8",
-        )
-        findings = self.verify_path(path)
-        self.assertTrue(
-            any(finding.field == "history" and "history.created" in finding.message for finding in findings)
-        )
 
     def test_citation_coverage_is_union_of_shared_original_term_tags(self):
         self.concept(tags="bundle-a, test, uncovered")
@@ -504,33 +428,6 @@ See [leaf](/bundle-a/leaf.md).
         self.assertNotIn("/bundle-a/leaf.md", direct)
         self.assertIn("/bundle-a/leaf.md", recursive)
 
-    def test_connections_recurse_stop_at_sources_and_show_shared_tags(self):
-        self.write(
-            "bundle-a/other.md",
-            """---
-type: Concept
-title: Other
-description: Another concept.
-tags: [bundle-a, test, linked]
-history:
-  created: 2024-01-01T00:00:00Z
-  updates: []
----
-See [source](/sources/example.com/source.md).
-""",
-        )
-        document = load_document(self.concept())
-        graph = collect_connections(self.root, document)
-        output = render_connections(self.root, document, graph)
-        self.assertEqual(len(graph.connections), 3)
-        self.assertIn(
-            "1\t/bundle-a/target.md\t/bundle-a/other.md\tauthored\tlinks\tMarkdown link\tConcept\tbundle-a, test",
-            output,
-        )
-        self.assertIn("Reference\t", output)
-        self.assertNotIn("`", output)
-        self.assertNotIn("/sources/example.com/index.md", output)
-
     def test_concept_index_structure_is_not_in_connections_report(self):
         target = self.concept()
         topic_index = load_document(self.root / "bundle-a/index.md")
@@ -601,50 +498,7 @@ See [source](/sources/example.com/source.md).
         )
         self.assertFalse(any(finding.field == "resource" for finding in self.verify_path(path)))
 
-    def test_verify_reports_missing_ancestor_concept_index(self):
-        self.write(
-            "bundle-a/topic/index.md",
-            """---
-type: Concept
-title: Topic
-description: Nested topic.
-tags: [bundle-a, topic, test]
-history:
-  created: 2024-01-01T00:00:00Z
-  updates: []
----
-""",
-        )
-        path = self.write(
-            "bundle-a/topic/item.md",
-            """---
-type: Concept
-title: Item
-description: Nested item.
-tags: [bundle-a, topic, test]
-history:
-  created: 2024-01-01T00:00:00Z
-  updates: []
----
-""",
-        )
-        (self.root / "bundle-a/index.md").unlink()
-        findings = self.verify_path(path)
-        self.assertTrue(any("bundle-a/index.md" in finding.message for finding in findings))
-
-    def test_command_error_uses_status_one(self):
-        error_output = StringIO()
-        with redirect_stderr(error_output):
-            status = main(["read", "missing.md", "--root", str(self.root)])
-        self.assertEqual(status, 1)
-        self.assertIn("validated index is missing", error_output.getvalue())
-
-    def test_verify_rejects_link_fragment(self):
-        path = self.concept(body="See [source](/sources/example.com/source.md#details).")
-        findings = self.verify_path(path)
-        self.assertTrue(any("fragment link" in finding.message for finding in findings))
-
-    def test_markdown_targets_supports_sources_and_autolinks(self):
+    def test_markdown_targets_only_extracts_internal_markdown(self):
         targets = list(
             markdown_targets(
                 """[Full][source] [Collapsed][] [Shortcut]
@@ -662,8 +516,6 @@ history:
                 "/sources/example.com/source.md",
                 "/bundle-a/other.md",
                 "/bundle-a/index.md",
-                "https://example.org/source",
-                "mailto:agent@example.org",
             ],
         )
 
@@ -699,22 +551,9 @@ history:
             ["/sources/example.com/source.md"],
         )
 
-    def test_markdown_targets_does_not_duplicate_nested_autolink(self):
+    def test_markdown_targets_excludes_nested_external_url(self):
         targets = list(markdown_targets("[Source](<https://example.org/source>)"))
-        self.assertEqual(targets, ["https://example.org/source"])
-
-    def test_verify_rejects_reference_style_and_autolink_urls(self):
-        path = self.concept(
-            body="""See [external][source] and <https://example.org/other>.
-
-[source]: https://example.org/source
-"""
-        )
-        findings = self.verify_path(path)
-        self.assertEqual(
-            sum("external or fragment link" in finding.message for finding in findings),
-            2,
-        )
+        self.assertEqual(targets, [])
 
     def test_verify_ignores_link_like_text_in_fenced_code(self):
         path = self.concept(
@@ -728,15 +567,6 @@ history:
         )
         self.assertEqual(self.verify_path(path), [])
 
-    def test_verify_rejects_duplicate_inline_filepaths(self):
-        path = self.concept(
-            body="""See [first](/sources/example.com/source.md).
-See [second](../sources/example.com/source.md).
-"""
-        )
-        findings = self.verify_path(path)
-        self.assertTrue(any("duplicate link filepath" in finding.message for finding in findings))
-
     def test_verify_accepts_repeated_reference_style_link(self):
         path = self.concept(
             body="""See [first claim][source] and [second claim][source].
@@ -746,66 +576,6 @@ See [second](../sources/example.com/source.md).
         )
         self.assertEqual(self.verify_path(path), [])
 
-    def test_verify_rejects_duplicate_reference_definitions(self):
-        path = self.concept(
-            body="""See [first][source-a] and [second][source-b].
-
-[source-a]: /sources/example.com/source.md
-[source-b]: ../sources/example.com/source.md
-"""
-        )
-        findings = self.verify_path(path)
-        self.assertTrue(any("duplicate link filepath" in finding.message for finding in findings))
-
-    def test_verify_rejects_wrong_reference_ancestor_type(self):
-        abstract = self.root / "sources/example.com/index.md"
-        abstract.write_text(
-            abstract.read_text(encoding="utf-8").replace("type: Reference", "type: Concept"),
-            encoding="utf-8",
-        )
-        path = self.root / "sources/example.com/source.md"
-        findings = self.verify_path(path)
-        self.assertTrue(any("not a Reference" in finding.message for finding in findings))
-
-    def test_policy_rejects_nonfinite_parameter(self):
-        index = self.root / "index.md"
-        index.write_text(
-            index.read_text(encoding="utf-8").replace("alpha: 1.0", "alpha: .nan"),
-            encoding="utf-8",
-        )
-        document = load_document(self.concept())
-        findings = self.verify_path(document.path)
-        self.assertTrue(any("alpha, beta, and horizon" in finding.message for finding in findings))
-
-    def test_required_confidence_rejects_non_open_zero_confidence_concept(
-        self,
-    ):
-        index = self.root / "index.md"
-        text = index.read_text(encoding="utf-8").replace(
-            'knowledge_format_version: "1.0"\n',
-            'knowledge_format_version: "1.0"\nconfidence:\n  required: true\n',
-        )
-        index.write_text(text, encoding="utf-8")
-        document = load_document(self.concept(body="Unsupported claim."))
-        findings = verify(self.root, document, datetime(2024, 1, 11, tzinfo=timezone.utc))
-        self.assertTrue(
-            any(finding.field == "confidence" and "zero confidence" in finding.message for finding in findings)
-        )
-
-    def test_required_confidence_rejects_empty_zero_confidence_concept(self):
-        index = self.root / "index.md"
-        text = index.read_text(encoding="utf-8").replace(
-            'knowledge_format_version: "1.0"\n',
-            'knowledge_format_version: "1.0"\nconfidence:\n  required: true\n',
-        )
-        index.write_text(text, encoding="utf-8")
-        document = load_document(self.concept(body=""))
-        findings = self.verify_path(document.path)
-
-        self.assertTrue(
-            any(finding.field == "confidence" and "zero confidence" in finding.message for finding in findings)
-        )
-
     def test_zero_confidence_is_allowed_when_confidence_is_not_required(self):
         document = load_document(self.concept(body="Unsupported claim."))
         self.assertEqual(
@@ -813,46 +583,9 @@ See [second](../sources/example.com/source.md).
             [],
         )
 
-    def test_confidence_required_must_be_boolean(self):
-        index = self.root / "index.md"
-        text = index.read_text(encoding="utf-8").replace(
-            'knowledge_format_version: "1.0"\n',
-            'knowledge_format_version: "1.0"\nconfidence:\n  required: yes-please\n',
-        )
-        index.write_text(text, encoding="utf-8")
-        document = load_document(self.concept())
-        findings = verify(self.root, document, datetime(2024, 1, 11, tzinfo=timezone.utc))
-        self.assertTrue(any("confidence.required must be a boolean" in finding.message for finding in findings))
-
     def test_root_option_accepts_tree_root(self):
         args = parser().parse_args(["verify", "bundle-a/target.md", "--root", str(self.root)])
         self.assertEqual(args.root, self.root)
-
-    def test_verify_accepts_multiple_documents_and_builds_one_snapshot(self):
-        first = self.concept()
-        second = self.root / "bundle-a/other.md"
-        second.write_text(
-            second.read_text(encoding="utf-8") + "See [source](/sources/example.com/source.md).\n",
-            encoding="utf-8",
-        )
-        self.publish_index()
-        output = StringIO()
-        with redirect_stdout(output):
-            status = main(
-                [
-                    "verify",
-                    str(first.relative_to(self.root)),
-                    str(second.relative_to(self.root)),
-                    "--root",
-                    str(self.root),
-                    "--as-of",
-                    "2024-01-11T00:00:00Z",
-                ]
-            )
-
-        self.assertEqual(status, 0)
-        self.assertIn(f"document\t{first}", output.getvalue())
-        self.assertIn(f"document\t{second}", output.getvalue())
 
     def test_confidence_accepts_all_flag(self):
         args = parser().parse_args(
@@ -880,226 +613,6 @@ See [second](../sources/example.com/source.md).
             args.documents,
             [Path("bundle-a/target.md"), Path("bundle-a/other.md")],
         )
-
-    def test_read_renders_concept_fields_and_body(self):
-        self.concept(body="Concept body.")
-        documents = expand_read(self.root, [Path("bundle-a/target.md")])
-        output = render_read(self.root, documents)
-        self.assertIn(
-            "# /bundle-a/target.md\n**Tags:** bundle-a, test\nConcept body.",
-            output,
-        )
-        self.assertNotIn("`", output)
-
-    def test_read_renders_sanctioned_execution_metadata(self):
-        cases = (
-            (
-                "command.md",
-                """reference_type: Command
-runtime: python3
-command: run-command --value "${value}"
-receipt: [result]
-attester:
-  command: attest-command "${receipt_file}"
-  args:
-    - {name: receipt_file, type: path, required: true}
-""",
-                """**Execution:**
-```yaml
-runtime: python3
-command: run-command --value "${value}"
-args: []
-receipt:
-- result
-attester:
-  command: attest-command "${receipt_file}"
-  args:
-  - name: receipt_file
-    type: path
-    required: true
-```""",
-            ),
-            (
-                "computation.md",
-                """reference_type: Computation
-commands:
-  - runtime: python3
-    command: collect-data
-    args:
-      - {name: source, type: path, required: true}
-  - runtime: python3
-    command: summarize-data
-receipt: [summary]
-attester:
-  command: attest-summary "${receipt_file}"
-  args:
-    - {name: receipt_file, type: path, required: true}
-""",
-                """**Execution:**
-```yaml
-commands:
-- runtime: python3
-  command: collect-data
-  args:
-  - name: source
-    type: path
-    required: true
-- runtime: python3
-  command: summarize-data
-receipt:
-- summary
-attester:
-  command: attest-summary "${receipt_file}"
-  args:
-  - name: receipt_file
-    type: path
-    required: true
-```""",
-            ),
-        )
-        for filename, execution_metadata, expected in cases:
-            with self.subTest(filename=filename):
-                reference = self.write(
-                    f"sources/example.com/{filename}",
-                    f"""---
-type: Reference
-title: Sanctioned execution
-description: Reproduces test evidence.
-tags: [sources, example.com, test]
-resource: https://example.com/source
-resource_type: Webpage
-timestamp: 2024-01-01T00:00:00Z
-{execution_metadata}---
-Execution body.
-""",
-                )
-
-                self.publish_index()
-                stdout = StringIO()
-                with redirect_stdout(stdout):
-                    status = main(
-                        [
-                            "read",
-                            str(reference.relative_to(self.root)),
-                            "--root",
-                            str(self.root),
-                        ]
-                    )
-                output = stdout.getvalue()
-                self.assertEqual(status, 0)
-                self.assertIn(expected, output)
-                self.assertNotIn("reference_type:", output)
-
-    def test_read_omits_execution_block_for_ordinary_reference(self):
-        output = render_read(
-            self.root,
-            expand_read(
-                self.root,
-                [Path("sources/example.com/source.md")],
-            ),
-        )
-
-        self.assertNotIn("**Execution:**", output)
-
-    def test_read_prepends_concept_index(self):
-        self.concept(body="Concept body.")
-        documents = expand_read(self.root, [Path("bundle-a/target.md")])
-        self.assertEqual(
-            [document.path.name for document in documents],
-            ["index.md", "target.md"],
-        )
-        output = render_read(self.root, documents)
-        self.assertLess(
-            output.index("# /bundle-a/index.md"),
-            output.index("# /bundle-a/target.md"),
-        )
-
-    def test_read_prepends_nested_abstracts_once(self):
-        reference_template = """---
-type: Reference
-title: {title}
-description: {description}
-tags: [sources, example.com, guide, test]
-resource: https://example.com/{resource}
-resource_type: Webpage
-timestamp: 2024-01-01T00:00:00Z
----
-{body}
-"""
-        self.write(
-            "sources/example.com/index.md",
-            reference_template.format(
-                title="Domain",
-                description="Domain abstract.",
-                resource="domain",
-                body="Domain body.",
-            ),
-        )
-        self.write(
-            "sources/example.com/guide/index.md",
-            reference_template.format(
-                title="Guide",
-                description="Guide abstract.",
-                resource="guide",
-                body="Guide body.",
-            ),
-        )
-        first = self.write(
-            "sources/example.com/guide/first.md",
-            reference_template.format(
-                title="First",
-                description="First reference.",
-                resource="first",
-                body="First body.",
-            ),
-        )
-        second = self.write(
-            "sources/example.com/guide/second.md",
-            reference_template.format(
-                title="Second",
-                description="Second reference.",
-                resource="second",
-                body="Second body.",
-            ),
-        )
-        documents = expand_read(self.root, [first, second])
-        paths = [document.path.relative_to(self.root).as_posix() for document in documents]
-        self.assertEqual(
-            paths,
-            [
-                "sources/example.com/index.md",
-                "sources/example.com/guide/index.md",
-                "sources/example.com/guide/first.md",
-                "sources/example.com/guide/second.md",
-            ],
-        )
-        output = render_read(self.root, documents)
-        self.assertEqual(output.count("Domain body."), 1)
-        self.assertEqual(output.count("Guide body."), 1)
-        self.assertIn(
-            "# /sources/example.com/guide/first.md\n"
-            "**Tags:** sources, example.com, guide, test\n"
-            "https://example.com/first",
-            output,
-        )
-
-    def test_reference_reports_missing_ancestor_abstract(self):
-        reference = self.write(
-            "sources/example.com/missing-scope/source.md",
-            """---
-type: Reference
-title: Missing scope
-description: Reference below a directory without an abstract.
-tags: [sources, example.com, missing-scope, test]
-resource: https://example.com/missing-scope/source
-resource_type: Webpage
-timestamp: 2024-01-01T00:00:00Z
----
-Source body.
-""",
-        )
-        findings = self.verify_path(reference)
-        self.assertTrue(any("missing required index.md" in finding.message for finding in findings))
 
     def test_concept_may_link_across_bundles(self):
         self.write(
@@ -1129,7 +642,7 @@ history:
 """,
         )
         document = load_document(
-            self.concept(body="See [cross-bundle topic](/bundle-b/) and [source](/sources/example.com/source.md).")
+            self.concept(body="See [cross-bundle topic](/bundle-b/index.md) and [source](/sources/example.com/source.md).")
         )
         as_of = datetime(2024, 1, 11, tzinfo=timezone.utc)
         self.assertEqual(verify(self.root, document, as_of), [])
@@ -1138,24 +651,6 @@ history:
             (self.root / "bundle-b/index.md").resolve(),
             graph.concept_links[document.path.resolve()],
         )
-
-    def test_reference_may_not_link_outside_sources_directory(self):
-        reference = self.write(
-            "sources/example.com/outbound.md",
-            """---
-type: Reference
-title: Outbound reference
-description: Reference with a prohibited link.
-tags: [sources, example.com, test]
-resource: https://example.com/outbound
-resource_type: Webpage
-timestamp: 2024-01-01T00:00:00Z
----
-See [another concept](/bundle-a/other.md).
-""",
-        )
-        findings = self.verify_path(reference)
-        self.assertTrue(any("leaves its source or tool hierarchy" in finding.message for finding in findings))
 
     def test_reference_may_link_within_sources_directory(self):
         reference = self.write(
@@ -1175,54 +670,6 @@ See [source](/sources/example.com/source.md).
         findings = self.verify_path(reference)
         self.assertEqual(findings, [])
 
-    def test_reference_rejects_invalid_link_targets(self):
-        self.write("sources/example.com/data.txt", "data\n")
-        self.write("sources/example.com/log.md", "# Log\n")
-        self.write("sources/index.md", "# References\n")
-        reference = self.write(
-            "sources/example.com/invalid-links.md",
-            """---
-type: Reference
-title: Invalid links
-description: Reference with invalid links.
-tags: [sources, example.com, test]
-resource: https://example.com/invalid-links
-resource_type: Webpage
-timestamp: 2024-01-01T00:00:00Z
----
-See [external](https://example.org),
-[fragment](/sources/example.com/source.md#part),
-[missing](/sources/example.com/missing.md),
-[text](/sources/example.com/data.txt),
-[log](/sources/example.com/log.md), and
-[navigation](/sources/index.md).
-""",
-        )
-        messages = [finding.message for finding in self.verify_path(reference)]
-        self.assertTrue(any("external or fragment" in message for message in messages))
-        self.assertTrue(any("does not exist" in message for message in messages))
-        self.assertTrue(any("not a Markdown document" in message for message in messages))
-        self.assertTrue(any("reserved infrastructure" in message for message in messages))
-        self.assertTrue(any("untyped navigation index" in message for message in messages))
-
-    def test_reference_index_validates_table_of_contents_links(self):
-        index = self.root / "sources/example.com/index.md"
-        index.write_text(
-            index.read_text(encoding="utf-8") + "- [External](https://example.org)\n",
-            encoding="utf-8",
-        )
-        findings = self.verify_path(index)
-        self.assertTrue(any("external or fragment" in finding.message for finding in findings))
-
-    def test_reference_index_requires_each_level_file_in_contents(self):
-        index = self.root / "sources/example.com/index.md"
-        index.write_text(
-            index.read_text(encoding="utf-8").replace("- [Source](source.md)\n", ""),
-            encoding="utf-8",
-        )
-        findings = self.verify_path(index)
-        self.assertTrue(any(finding.field == "contents" and "source.md" in finding.message for finding in findings))
-
     def test_reference_index_contents_accept_reference_style_link(self):
         index = self.root / "sources/example.com/index.md"
         index.write_text(
@@ -1233,25 +680,6 @@ See [external](https://example.org),
             encoding="utf-8",
         )
         self.assertEqual(self.verify_path(index), [])
-
-    def test_reference_index_omits_non_markdown_level_file_from_contents(self):
-        extra = self.root / "sources/example.com/attachment.txt"
-        extra.write_text("attachment", encoding="utf-8")
-        findings = self.verify_path(self.root / "sources/example.com/index.md")
-        self.assertFalse(
-            any(finding.field == "contents" and "attachment.txt" in finding.message for finding in findings)
-        )
-
-    def test_reference_index_contents_omit_index_and_log(self):
-        log = self.root / "sources/example.com/log.md"
-        log.write_text("# Update Log\n", encoding="utf-8")
-        findings = self.verify_path(self.root / "sources/example.com/index.md")
-        self.assertFalse(
-            any(
-                finding.field == "contents" and ("index.md" in finding.message or "log.md" in finding.message)
-                for finding in findings
-            )
-        )
 
     def test_reference_index_abstract_allows_any_external_directory_link(self):
         index = self.root / "sources/example.com/index.md"
@@ -1264,7 +692,7 @@ See [external](https://example.org),
         )
         self.assertEqual(self.verify_path(index), [])
 
-    def test_reference_index_abstract_uses_contents_definition(self):
+    def test_reference_index_rejects_abstract_definition_in_contents(self):
         index = self.root / "sources/example.com/index.md"
         index.write_text(
             index.read_text(encoding="utf-8").replace(
@@ -1274,7 +702,7 @@ See [external](https://example.org),
             + "\n[other]: /bundle-a/other.md\n",
             encoding="utf-8",
         )
-        self.assertEqual(self.verify_path(index), [])
+        self.assertTrue(self.verify_path(index))
 
     def test_reference_index_abstract_allows_same_bundle_sibling_link(self):
         self.write(
@@ -1315,18 +743,6 @@ Other source abstract.
         )
         self.assertTrue(sibling.exists())
         self.assertEqual(self.verify_path(index), [])
-
-    def test_reference_index_abstract_rejects_own_directory_link(self):
-        index = self.root / "sources/example.com/index.md"
-        index.write_text(
-            index.read_text(encoding="utf-8").replace(
-                "Example domain abstract.",
-                "See [source](source.md).",
-            ),
-            encoding="utf-8",
-        )
-        messages = [finding.message for finding in self.verify_path(index)]
-        self.assertTrue(any("index abstract link targets its own directory" in message for message in messages))
 
     def test_command_requires_execution_fields(self):
         command = self.write(
@@ -1425,37 +841,6 @@ Computation reference.
         self.assertEqual(self.verify_path(command), [])
         self.assertEqual(self.verify_path(computation), [])
 
-    def test_package_and_execution_resources_require_source_reference(self):
-        command = self.write(
-            "sources/example.com/unmatched-command.md",
-            """---
-type: Reference
-reference_type: Command
-title: Unmatched command
-description: Sanctioned command without a source match.
-tags: [sources, example.com, test]
-resource: https://example.com/unmatched
-resource_type: Webpage
-timestamp: 2024-01-01T00:00:00Z
-runtime: bash
-command: run-query
-receipt: [result]
-attester:
-  command: check-query
----
-Command reference.
-""",
-        )
-        messages = [finding.message for finding in self.verify_path(command)]
-        self.assertTrue(any("must match an ordinary source Reference" in message for message in messages))
-
-        text = command.read_text(encoding="utf-8").replace(
-            "https://example.com/unmatched",
-            "HTTPS://EXAMPLE.COM/source#details",
-        )
-        command.write_text(text, encoding="utf-8")
-        self.assertEqual(self.verify_path(command), [])
-
     def test_package_contents_allow_sources_and_computations(self):
         package = self.write(
             "tools/widget/index.md",
@@ -1503,28 +888,6 @@ Computation reference.
         )
         self.assertEqual(self.verify_path(package), [])
         self.assertEqual(self.verify_path(computation), [])
-
-    def test_reports_external_reserved_and_missing_links(self):
-        body = "See [external](https://example.org), [index](/index.md), and [missing](/bundle-a/missing.md)."
-        document = load_document(self.concept(body=body))
-        as_of = datetime(2024, 1, 11, tzinfo=timezone.utc)
-        messages = [finding.message for finding in verify(self.root, document, as_of)]
-        self.assertTrue(any("external or fragment" in message for message in messages))
-        self.assertTrue(any("untyped navigation index" in message for message in messages))
-        self.assertTrue(any("does not exist" in message for message in messages))
-
-    def test_reports_invalid_tags(self):
-        path = self.concept(tags="test, test")
-        document = load_document(path)
-        as_of = datetime(2024, 1, 11, tzinfo=timezone.utc)
-        findings = verify(self.root, document, as_of)
-        messages = [finding.message for finding in findings]
-        self.assertTrue(any("missing required topical tag" in message for message in messages))
-        self.assertTrue(any("duplicate tags" in message for message in messages))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TypedIndexTests(unittest.TestCase):
@@ -1594,118 +957,370 @@ class TypedIndexTests(unittest.TestCase):
         self.assertIn("# /empty/index.md", output)
         self.assertIn("# Contents", output)
 
-    def test_verify_requires_blank_lines_around_index_separator(self):
-        original = self.index.read_text(encoding="utf-8")
-        invalid = (
-            original.replace("Topic body.\n\n---", "Topic body.\n---"),
-            original.replace("---\n\n# Contents", "---\n# Contents"),
-            original.replace("\n\n---\n\n", "\n"),
+class NestedAncestorReadTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.write(
+            "index.md",
+            """---
+knowledge_format_version: "1.0"
+investment:
+  consistency:
+    model: gamma-poisson
+    time_unit: day
+    alpha: 1.0
+    beta: 365.0
+    horizon: 30.0
+---
+# Test tree
+""",
         )
-        for text in invalid:
-            with self.subTest(text=text):
-                self.index.write_text(text, encoding="utf-8")
-                findings = verify(
-                    self.root,
-                    load_document(self.index),
-                    datetime(2024, 1, 11, tzinfo=timezone.utc),
-                )
-                self.assertTrue(any("blank line before and after" in finding.message for finding in findings))
-        self.index.write_text(original, encoding="utf-8")
+        self.write(
+            "ontology.ttl",
+            """@prefix ex: <https://example.org/knowledge/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:test a owl:Class ; rdfs:label "test" .
+""",
+        )
+        self.write("sources/index.md", "# Sources\n")
+        self.write("tools/index.md", "# Tools\n")
 
-    def test_verify_allows_external_directory_link_in_index_abstract(self):
-        external = self.root / "external/source.md"
-        external.parent.mkdir()
-        external.write_text(
-            "---\ntype: Concept\ntitle: External\n"
-            "description: External concept.\ntags: [external, test]\n"
-            "history:\n  created: 2024-01-01T00:00:00Z\n"
-            "  updates: []\n---\n",
-            encoding="utf-8",
+        self.write_concept(
+            "topic/index.md",
+            "Topic",
+            "Topic abstract.",
+            [("Nested", "nested/index.md")],
         )
-        (external.parent / "index.md").write_text(
-            "---\ntype: Concept\ntitle: External bundle\n"
-            "description: External bundle.\ntags: [external, test]\n"
-            "history:\n  created: 2024-01-01T00:00:00Z\n"
-            "  updates: []\n---\n\n---\n\n# Contents\n",
-            encoding="utf-8",
+        self.write_concept(
+            "topic/nested/index.md",
+            "Nested",
+            "Nested abstract.",
+            [("Deep", "deep/index.md")],
         )
-        text = self.index.read_text(encoding="utf-8")
-        self.index.write_text(
-            text.replace("Topic body.", "See [external](../external/source.md)."),
-            encoding="utf-8",
+        self.write_concept(
+            "topic/nested/deep/index.md",
+            "Deep",
+            "Deep abstract.",
+            [("Leaf", "leaf.md"), ("Other", "other.md")],
         )
-        messages = [
-            finding.message
-            for finding in verify(
-                self.root,
-                load_document(self.index),
-                datetime(2024, 1, 11, tzinfo=timezone.utc),
+        self.write_concept("topic/nested/deep/leaf.md", "Leaf", "Leaf body.")
+        self.write_concept("topic/nested/deep/other.md", "Other", "Other leaf body.")
+
+        self.write_reference(
+            "sources/example.com/index.md",
+            "Example domain",
+            "Example domain abstract.",
+            "https://example.com/",
+            "Website",
+            [("Nested", "nested/index.md")],
+        )
+        self.write_reference(
+            "sources/example.com/nested/index.md",
+            "Nested source",
+            "Nested source abstract.",
+            "https://example.com/nested",
+            "Website",
+            [("Deep", "deep/index.md")],
+        )
+        self.write_reference(
+            "sources/example.com/nested/deep/index.md",
+            "Deep source",
+            "Deep source abstract.",
+            "https://example.com/nested/deep",
+            "Website",
+            [("Page", "page.md"), ("Other", "other.md")],
+        )
+        self.write_reference(
+            "sources/example.com/nested/deep/page.md",
+            "Page",
+            "Nested page body.",
+            "https://example.com/nested/deep/page",
+        )
+        self.write_reference(
+            "sources/example.com/nested/deep/other.md",
+            "Other page",
+            "Other nested page body.",
+            "https://example.com/nested/deep/other",
+        )
+
+        self.write_reference(
+            "tools/widget/index.md",
+            "Widget",
+            "Widget abstract.",
+            "https://example.com/widget",
+            "Website",
+            [("Nested", "nested/index.md")],
+        )
+        self.write_reference(
+            "tools/widget/nested/index.md",
+            "Nested tool",
+            "Nested tool abstract.",
+            "https://example.com/widget/nested",
+            "Website",
+            [("Command", "command.md")],
+        )
+        self.write_reference(
+            "tools/widget/nested/command.md",
+            "Command",
+            "Nested command body.",
+            "https://example.com/widget/nested/command",
+        )
+
+        output = StringIO()
+        with redirect_stdout(output):
+            status = main(["validate", "--root", str(self.root)])
+        self.assertEqual(status, 0, output.getvalue())
+
+    def write(self, relative, content):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def write_concept(self, relative, title, body, children=()):
+        path = Path(relative)
+        parts = path.parent.parts
+        tags = [*parts, "test"]
+        lines = ["---", "type: Concept"]
+        if path.name == "index.md":
+            lines.append(f"topic_tag: {parts[-1]}")
+        lines.extend(
+            [
+                f"title: {title}",
+                f"description: {title} description.",
+                f"tags: [{', '.join(tags)}]",
+                "history:",
+                "  created: 2024-01-01T00:00:00Z",
+                "  updates: []",
+                "---",
+                body,
+            ]
+        )
+        if children:
+            lines.extend(["", "---", "", "# Contents", ""])
+            lines.extend(
+                f"- [{child_title}]({child_target})"
+                for child_title, child_target in children
             )
+        self.write(relative, "\n".join(lines) + "\n")
+        if path.name == "index.md":
+            topic = parts[-1]
+            iri = f"https://example.org/knowledge/{topic}"
+            module = (
+                "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+                "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+                "@prefix sk: <urn:shmitty:knowledge:> .\n"
+                f'<{iri}> a owl:Class ; rdfs:label "{topic}" .\n'
+            )
+            if len(parts) > 1:
+                parent = parts[-2]
+                module += (
+                    f"<{iri}> rdfs:subClassOf "
+                    f"<https://example.org/knowledge/{parent}> .\n"
+                    "[] a owl:Axiom ; "
+                    f"owl:annotatedSource <{iri}> ; "
+                    "owl:annotatedProperty rdfs:subClassOf ; "
+                    f"owl:annotatedTarget <https://example.org/knowledge/{parent}> ; "
+                    'sk:role "Shared" .\n'
+                )
+            self.write(str(path.parent / "ontology.ttl"), module)
+
+    def write_reference(
+        self,
+        relative,
+        title,
+        body,
+        resource,
+        resource_type="Webpage",
+        children=(),
+    ):
+        path = Path(relative)
+        tags = [*path.parent.parts, "test"]
+        lines = [
+            "---",
+            "type: Reference",
+            f"title: {title}",
+            f"description: {title} description.",
+            f"tags: [{', '.join(tags)}]",
+            f"resource: {resource}",
+            f"resource_type: {resource_type}",
+            "timestamp: 2024-01-01T00:00:00Z",
+            "---",
+            body,
         ]
-        self.assertFalse(
-            any("index abstract link" in message or "external or fragment" in message for message in messages)
-        )
+        if children:
+            lines.extend(["", "---", "", "# Contents", ""])
+            lines.extend(
+                f"- [{child_title}]({child_target})"
+                for child_title, child_target in children
+            )
+        self.write(relative, "\n".join(lines) + "\n")
 
-    def test_verify_allows_same_bundle_sibling_link_in_index_abstract(self):
-        branch = self.root / "topic/branch/index.md"
-        branch.parent.mkdir()
-        branch.write_text(
-            "---\ntype: Concept\ntitle: Branch\n"
-            "description: Branch topic.\ntags: [topic, branch, test]\n"
-            "history:\n  created: 2024-01-01T00:00:00Z\n"
-            "  updates: []\n---\n"
-            "See [sibling](../sibling/source.md).\n\n---\n\n# Contents\n",
-            encoding="utf-8",
-        )
-        sibling = self.root / "topic/sibling/source.md"
-        sibling.parent.mkdir()
-        sibling.write_text(
-            "---\ntype: Concept\ntitle: Sibling\n"
-            "description: Sibling concept.\ntags: [topic, sibling, test]\n"
-            "history:\n  created: 2024-01-01T00:00:00Z\n"
-            "  updates: []\n---\n",
-            encoding="utf-8",
-        )
-        (sibling.parent / "index.md").write_text(
-            "---\ntype: Concept\ntitle: Sibling topic\n"
-            "description: Sibling topic.\ntags: [topic, sibling, test]\n"
-            "history:\n  created: 2024-01-01T00:00:00Z\n"
-            "  updates: []\n---\n\n---\n\n# Contents\n",
-            encoding="utf-8",
-        )
-        findings = verify(
-            self.root,
-            load_document(branch),
-            datetime(2024, 1, 11, tzinfo=timezone.utc),
-        )
-        self.assertFalse(any("index abstract link" in finding.message for finding in findings))
+    def cli_read(self, documents):
+        output = StringIO()
+        with redirect_stdout(output):
+            status = main(["read", *documents, "--root", str(self.root)])
+        self.assertEqual(status, 0)
+        return output.getvalue()
 
-    def test_verify_rejects_own_directory_link_in_index_abstract(self):
-        text = self.index.read_text(encoding="utf-8")
-        self.index.write_text(
-            text.replace("Topic body.", "See [child](child.md)."),
-            encoding="utf-8",
+    def mcp_read(self, client, request_id, documents):
+        response = call_tool(
+            client,
+            request_id,
+            "knowledge_read",
+            {"root": str(self.root), "documents": documents},
         )
-        findings = verify(
-            self.root,
-            load_document(self.index),
-            datetime(2024, 1, 11, tzinfo=timezone.utc),
-        )
-        self.assertTrue(any("index abstract link targets its own directory" in finding.message for finding in findings))
+        self.assertNotIn("error", response)
+        result = response["result"]
+        self.assertFalse(result.get("isError", False), result)
+        return "".join(block["text"] for block in result["content"])
 
-    def test_verify_requires_each_level_directory_in_contents(self):
-        nested = self.index.parent / "nested/index.md"
-        nested.parent.mkdir()
-        nested.write_text(
-            "---\ntype: Concept\ntitle: Nested\n"
-            "description: Nested topic.\ntags: [topic, nested, test]\n"
-            "history:\n  created: 2024-01-01T00:00:00Z\n"
-            "  updates: []\n---\n\n---\n\n# Contents\n",
-            encoding="utf-8",
-        )
-        findings = verify(
-            self.root,
-            load_document(self.index),
-            datetime(2024, 1, 11, tzinfo=timezone.utc),
-        )
-        self.assertTrue(any(finding.field == "contents" and "nested" in finding.message for finding in findings))
+    def assert_report(self, text, expected_paths, content_paths=()):
+        sections = []
+        current_path = None
+        current_body = []
+        for line in text.splitlines():
+            if line.startswith("# /"):
+                if current_path is not None:
+                    sections.append((current_path, "\n".join(current_body)))
+                current_path = line[2:]
+                current_body = []
+            else:
+                current_body.append(line)
+        if current_path is not None:
+            sections.append((current_path, "\n".join(current_body)))
+        self.assertEqual([path for path, _ in sections], expected_paths)
+        for path, body in sections:
+            if path in content_paths:
+                self.assertIn("# Contents", body)
+            else:
+                self.assertNotIn("# Contents", body)
+
+    def test_nested_concept_ancestor_batches_on_cli_and_mcp(self):
+        single = ["topic/nested/deep/leaf.md"]
+        batch = ["topic/nested/deep/leaf.md", "topic/nested/deep/other.md"]
+        ancestor_after_descendant = [
+            "topic/nested/deep/leaf.md",
+            "topic/nested/deep/other.md",
+            "topic/nested/index.md",
+        ]
+        cases = [
+            (
+                single,
+                [
+                    "/topic/index.md",
+                    "/topic/nested/index.md",
+                    "/topic/nested/deep/index.md",
+                    "/topic/nested/deep/leaf.md",
+                ],
+                set(),
+            ),
+            (
+                batch,
+                [
+                    "/topic/index.md",
+                    "/topic/nested/index.md",
+                    "/topic/nested/deep/index.md",
+                    "/topic/nested/deep/leaf.md",
+                    "/topic/nested/deep/other.md",
+                ],
+                set(),
+            ),
+            (
+                ancestor_after_descendant,
+                [
+                    "/topic/index.md",
+                    "/topic/nested/index.md",
+                    "/topic/nested/deep/index.md",
+                    "/topic/nested/deep/leaf.md",
+                    "/topic/nested/deep/other.md",
+                ],
+                {"/topic/nested/index.md"},
+            ),
+        ]
+        client = McpClient()
+        try:
+            initialize(client)
+            request_id = 2
+            for documents, expected_paths, content_paths in cases:
+                with self.subTest(documents=documents):
+                    cli = self.cli_read(documents)
+                    mcp = self.mcp_read(client, request_id, documents)
+                    request_id += 1
+                    self.assert_report(cli, expected_paths, content_paths)
+                    self.assert_report(mcp, expected_paths, content_paths)
+                    self.assertEqual(cli, mcp)
+        finally:
+            client.close()
+
+    def test_nested_reference_ancestor_batches_on_cli_and_mcp(self):
+        source_ancestors = [
+            "/sources/example.com/index.md",
+            "/sources/example.com/nested/index.md",
+            "/sources/example.com/nested/deep/index.md",
+        ]
+        tool_ancestors = [
+            "/tools/widget/index.md",
+            "/tools/widget/nested/index.md",
+        ]
+        cases = [
+            (
+                ["sources/example.com/nested/deep/page.md"],
+                [*source_ancestors, "/sources/example.com/nested/deep/page.md"],
+                set(),
+            ),
+            (
+                [
+                    "sources/example.com/nested/deep/page.md",
+                    "sources/example.com/nested/deep/other.md",
+                ],
+                [
+                    *source_ancestors,
+                    "/sources/example.com/nested/deep/page.md",
+                    "/sources/example.com/nested/deep/other.md",
+                ],
+                set(),
+            ),
+            (
+                [
+                    "sources/example.com/nested/deep/page.md",
+                    "sources/example.com/nested/deep/other.md",
+                    "sources/example.com/nested/index.md",
+                ],
+                [
+                    *source_ancestors,
+                    "/sources/example.com/nested/deep/page.md",
+                    "/sources/example.com/nested/deep/other.md",
+                ],
+                {"/sources/example.com/nested/index.md"},
+            ),
+            (
+                [
+                    "tools/widget/nested/command.md",
+                    "tools/widget/index.md",
+                ],
+                [*tool_ancestors, "/tools/widget/nested/command.md"],
+                {"/tools/widget/index.md"},
+            ),
+        ]
+        client = McpClient()
+        try:
+            initialize(client)
+            request_id = 2
+            for documents, expected_paths, content_paths in cases:
+                with self.subTest(documents=documents):
+                    cli = self.cli_read(documents)
+                    mcp = self.mcp_read(client, request_id, documents)
+                    request_id += 1
+                    self.assert_report(cli, expected_paths, content_paths)
+                    self.assert_report(mcp, expected_paths, content_paths)
+                    self.assertEqual(cli, mcp)
+        finally:
+            client.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

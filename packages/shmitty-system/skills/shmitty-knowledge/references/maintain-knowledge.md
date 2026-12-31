@@ -1,13 +1,17 @@
 # Maintain knowledge
 
-- Validate the complete tree after a source change, then verify the document, inspect its connections, and evaluate investment with [knowledge-cli](./knowledge-cli.md).
-    - Resolve each missing topical or term tag, prohibited or missing link, invalid history value, and consistency-policy error before investment evaluation.
-- Treat confidence as the evidence gate. Add support for each Concept whose confidence is `0.0`, or replace it with an open requirement.
-- Raise investment by finding persistent References whose term tags cover more of each Concept's term tag set.
-- Decompose a broad topic into narrower concepts when its sources support distinct sets of claims. Give each concept one coherent claim set, cite it at the fullest valid coverage, and link related concepts through the topic tree.
-- Follow procedure when [adding knowledge](./add-knowledge.md)
-- When resource access is available, verify each changed Reference against its online resource and refine its body. Update its `timestamp` when the resource changes. When access is unavailable, retain the last verified content and do not claim a new verification. Append to a concept's `history.updates` when its content changes meaningfully.
-- Preserve unknown frontmatter fields during edits.
-- Repair stale indexes and invalid knowledge-document links as part of the change that exposes them.
-- Keep reference bodies source-faithful. Move interpretation into a concept.
-- Remove ephemeral artifacts stored as knowledge material. Repair affected knowledge links and indexes in the same change.
+1. Bound the repair by subject, source or reported finding. With a usable index, inspect the affected documents, incoming links and baseline measurements. During publication failure, work from the named source files and their dependencies.
+2. Identify the reason for each unexpected result before editing.
+
+| Observation | Inspect |
+|---|---|
+| Low confidence | Unsupported claims, missing evidence, excessive scope and mismatched terminology |
+| High confidence | Overstated citation coverage, broad tags and recursive dependencies |
+| Low connection | Open questions, wrong owners, missing links and endpoint classifications |
+| High connection | Missing requirements, accidental fulfillment and broad properties |
+| Low consistency | Volatile claims and independent revision schedules |
+| High consistency | Missing revisions and incomplete history |
+
+3. Apply the relevant [development steps](develop-knowledge.md). Preserve accurate tags, unanswered questions and revision history. For zero confidence, seek genuine support. Represent a missing answer as an open requirement. Preserve unresolved source material and report any authority gap before removing content.
+4. Repair links and contents affected by moves. Replace ephemeral material with persistent support or an open question and repair affected references together.
+5. [Verify changes](verify-changes.md). Compare meaning and measurements under the same policy and evaluation time where supported. Explain changed conclusions and remaining uncertainty.

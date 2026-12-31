@@ -14,7 +14,6 @@ class Connection:
     target: Path
     document_type: str
     shared_tags: Tuple[str, ...]
-    depth: int
     origin: str = "authored"
     predicate: str = "links"
     basis: str = "Markdown link"
@@ -151,7 +150,6 @@ def collect_connections(
     pending = [start]
     scheduled: Set[Path] = {start}
     visited: Set[Path] = set()
-    depths: Dict[Path, int] = {start: 1}
     while pending:
         source_path = pending.pop(0)
         if source_path in visited:
@@ -172,7 +170,6 @@ def collect_connections(
                     edge.target,
                     document_type,
                     shared_tags,
-                    depths[source_path],
                     edge.origin,
                     edge.predicate,
                     edge.basis,
@@ -184,7 +181,6 @@ def collect_connections(
                     linked_concepts.append(edge.target)
                 if edge.target not in scheduled:
                     scheduled.add(edge.target)
-                    depths[edge.target] = depths[source_path] + 1
                     pending.append(edge.target)
             elif edge.target not in linked_references:
                 linked_references.append(edge.target)
@@ -233,13 +229,12 @@ def tree_path(root: Path, path: Path) -> str:
 
 
 def render_connections(root: Path, concept: Document, graph: ConnectionTraversal) -> str:
-    lines = [row(("depth", "source", "target", "origin", "predicate", "basis", "type", "shared_tags"))]
+    lines = [row(("source", "target", "origin", "predicate", "basis", "type", "shared_tags"))]
     for connection in graph.connections:
         tags = ", ".join(connection.shared_tags)
         lines.append(
             row(
                 (
-                    connection.depth,
                     tree_path(root, connection.source),
                     tree_path(root, connection.target),
                     connection.origin,

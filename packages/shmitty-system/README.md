@@ -74,6 +74,6 @@ claude plugin install shmitty-system@shmitabilities
 
 ## Technical documentation
 
-[Shmitty System documentation](docs/index.md) routes workflows and knowledge design. [Shmitty System
+[Shmitty System documentation](docs/index.md) organizes features by the questions they answer. [Shmitty System
 client integration](docs/client-integration.md) describes runtime packaging, filesystem adapters,
 validated indexes, and MCP operations.

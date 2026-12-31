@@ -57,24 +57,6 @@ def test_emits_at_startup_and_after_directory_change(tmp_path):
     assert changed == (0, f"context:{second.resolve()}", "")
 
 
-def test_reports_inspection_failure_without_stopping_session(tmp_path):
-    cwd = tmp_path / "one"
-    cwd.mkdir()
-
-    def inspect(_cwd):
-        raise OSError("registry unreadable")
-
-    status, output, errors = invoke(
-        tmp_path,
-        {"hook_event_name": "SessionStart", "session_id": "a", "cwd": str(cwd)},
-        inspect,
-    )
-
-    assert status == 0
-    assert output == ""
-    assert errors == "registry unreadable\n"
-
-
 def test_main_accepts_claude_plugin_data(tmp_path, monkeypatch):
     """Cover the README client lifecycle state directory for Claude Code."""
     hook = load_hook()
@@ -137,21 +119,126 @@ def test_main_prefers_codex_plugin_data(tmp_path, monkeypatch):
     assert not (tmp_path / "claude-data").exists()
 
 
-def test_hook_manifest_uses_portable_plugin_root():
-    """Cover the README client registration path shared by both clients."""
-    package_root = Path(__file__).resolve().parents[1]
-    manifest = json.loads(
-        (package_root / "hooks" / "hooks.json").read_text(encoding="utf-8")
+def test_emits_main_checkout_without_registry(tmp_path):
+    import subprocess
+    from shmitty_core.workspace import format_context
+
+    project = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    event = {"hook_event_name": "SessionStart", "session_id": "a", "cwd": str(project)}
+
+    result = invoke(tmp_path, event, lambda cwd: format_context(cwd, tmp_path))
+
+    assert result == (0, f"Project root: {project}\nThis is the main checkout.", "")
+
+
+def test_emits_workspace_only_guidance_without_project(tmp_path):
+    from shmitty_core.workspace import format_context
+
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    cwd = workspace / "notes"
+    registry = home / ".agents" / "workspaces"
+    registry.mkdir(parents=True)
+    cwd.mkdir(parents=True)
+    (registry / "workspace").symlink_to(workspace, target_is_directory=True)
+    event = {"hook_event_name": "SessionStart", "session_id": "a", "cwd": str(cwd)}
+
+    result = invoke(tmp_path, event, lambda path: format_context(path, home))
+
+    assert result == (
+        0,
+        "\n".join(
+            (
+                f"Workspace root: {workspace}",
+                f"Find workspace task documents at {workspace / '.agents' / 'tasks'}.",
+            )
+        ),
+        "",
     )
 
-    commands = [
-        hook["command"]
-        for event_hooks in manifest["hooks"].values()
-        for registration in event_hooks
-        for hook in registration["hooks"]
-    ]
 
-    assert commands == [
-        'python3 "${CLAUDE_PLUGIN_ROOT}/bin/context-hook"',
-        'python3 "${CLAUDE_PLUGIN_ROOT}/bin/context-hook"',
-    ]
+def test_emits_worktree_only_guidance_without_registry(tmp_path):
+    import subprocess
+    from shmitty_core.workspace import format_context
+
+    repository = tmp_path / "main"
+    worktree = tmp_path / "linked"
+    subprocess.run(["git", "init", "-q", str(repository)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repository),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "init",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repository), "worktree", "add", "-q", str(worktree)],
+        check=True,
+    )
+    event = {"hook_event_name": "SessionStart", "session_id": "a", "cwd": str(worktree)}
+
+    result = invoke(tmp_path, event, lambda path: format_context(path, tmp_path / "home"))
+
+    assert result == (
+        0,
+        "\n".join(
+            (
+                f"Project root: {worktree}",
+                "This is a linked worktree.",
+                "Use the `shmitty-version-control` skill for work in this project.",
+            )
+        ),
+        "",
+    )
+
+
+def test_reports_complete_failure_without_partial_git_guidance(tmp_path, monkeypatch):
+    from shmitty_core.workspace import format_context
+
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    cwd = workspace / "notes"
+    registry = home / ".agents" / "workspaces"
+    registry.mkdir(parents=True)
+    cwd.mkdir(parents=True)
+    (registry / "workspace").symlink_to(workspace, target_is_directory=True)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    git = fake_bin / "git"
+    git.write_text(
+        (
+            "#!/bin/sh\n"
+            "printf 'Project root: /partial\\n'\n"
+            "printf 'git inspection failed\\n' >&2\n"
+            "exit 2\n"
+        ),
+        encoding="utf-8",
+    )
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+    event = {"hook_event_name": "SessionStart", "session_id": "a", "cwd": str(cwd)}
+
+    result = invoke(tmp_path, event, lambda path: format_context(path, home))
+
+    assert result == (0, "", "git inspection failed\n")
+
+
+def test_reports_inspection_failure_without_stopping_session(tmp_path):
+    def inspect(cwd):
+        raise OSError("registry unreadable")
+
+    event = {"hook_event_name": "SessionStart", "session_id": "a", "cwd": str(tmp_path)}
+
+    result = invoke(tmp_path, event, inspect)
+
+    assert result == (0, "", "registry unreadable\n")

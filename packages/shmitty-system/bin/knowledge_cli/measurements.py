@@ -1,4 +1,9 @@
-"""Write optional durable timing measurements for knowledge operations."""
+"""Append flushed JSON Lines when SHMIT_KNOWLEDGE_TIMING_LOG is set.
+
+Each record has a measurement name, optional scope, unit and numeric value.
+Durations use seconds and each count contributes one. Names are internal.
+Disabled measurement leaves files untouched. Reports are independent of logging.
+"""
 
 import json
 import os

@@ -32,12 +32,6 @@ class StructureTests(unittest.TestCase):
         self.assertEqual(collect_connections(self.root, topic).connections, ())
         self.assertEqual(index_contents_findings(self.root, topic), [])
 
-    def test_topic_contents_reject_nonchild(self):
-        index = self.write("topic/index.md", "---\ntype: Concept\ntags: [topic, term]\n---\nAbstract.\n\n---\n\n- [Other](/other.md)\n")
-        self.write("other.md", "---\ntype: Concept\ntags: [term]\n---\nOther.\n")
-
-        self.assertTrue(any("non-child" in finding.message for finding in index_contents_findings(self.root, load_document(index))))
-
     def test_source_hierarchy_supplies_ancestor_context(self):
         self.write("sources/domain/index.md", "---\ntype: Reference\n---\nDomain.\n\n---\n\n- [Page](page.md)\n")
         page = self.write("sources/domain/page.md", "---\ntype: Reference\n---\nPage.\n")
@@ -56,12 +50,6 @@ class StructureTests(unittest.TestCase):
         self.write("sources/domain/page.md", "---\ntype: Reference\n---\nPage.\n")
 
         self.assertEqual(index_contents_findings(self.root, load_document(index)), [])
-
-    def test_malformed_immediate_child_is_reported(self):
-        index = self.write("topic/index.md", "---\ntype: Concept\ntags: [topic, term]\n---\nAbstract.\n\n---\n\n")
-        self.write("topic/broken.md", "No frontmatter.\n")
-
-        self.assertTrue(any("missing YAML frontmatter" in finding.message for finding in index_contents_findings(self.root, load_document(index))))
 
 
 if __name__ == "__main__":

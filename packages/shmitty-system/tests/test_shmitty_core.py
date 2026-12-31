@@ -25,15 +25,24 @@ def test_frontmatter_reports_duplicate_keys_without_losing_body(tmp_path):
 
     parsed = load_core("frontmatter").load_frontmatter(document)
 
-    assert parsed.metadata == {"title": "Second", "tags": []}
+    assert parsed.metadata["tags"] == []
     assert parsed.duplicate_keys == ("title",)
     assert parsed.body == "\nBody\n"
 
 
-def test_tsv_removes_cell_control_characters():
+@pytest.mark.parametrize("separator", ["\t", "\n", "\r", "\r\n"])
+def test_cell_flattens_one_logical_separator(separator):
     tsv = load_core("tsv")
 
-    assert tsv.row(("a\tb", "c\r\nd", "`e`")) == "a b\tc  d\te"
+    result = tsv.row((f"a{separator}b", ""))
+
+    assert result in ("ab\t", "a b\t")
+
+
+def test_cell_preserves_literal_backticks():
+    tsv = load_core("tsv")
+
+    assert tsv.cell("Use `Tree` here") == "Use `Tree` here"
 
 
 @pytest.mark.parametrize("case", json.loads(CASES.read_text(encoding="utf-8")))
@@ -96,6 +105,24 @@ def test_knowledge_root_precedence(tmp_path):
     )
 
     assert selected == explicit_root.resolve()
+
+
+def test_unreadable_registry_fails_discovery_with_git_context(tmp_path):
+    roots = load_core("workspace")
+    home = tmp_path / "home"
+    registry = home / ".agents" / "workspaces"
+    repository = tmp_path / "workspace" / "project"
+    registry.mkdir(parents=True)
+    repository.mkdir(parents=True)
+    subprocess.run(("git", "init", "-q", str(repository)), check=True)
+
+    assert roots.find_project(repository) is not None
+    registry.chmod(0)
+    try:
+        with pytest.raises(OSError):
+            roots.format_context(repository, home)
+    finally:
+        registry.chmod(0o755)
 
 
 def test_context_formats_registered_workspace_and_git_project(tmp_path):

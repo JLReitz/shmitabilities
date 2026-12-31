@@ -7,8 +7,7 @@ the local task tracker. The workflow invokes only the skills needed for the curr
 ## Contents
 
 - [Flow graph](#flow-graph)
-- [Workspace artifacts](#workspace-artifacts)
-- [Project workflow](#project-workflow)
+- [Tracing a dependency in a linked worktree](#tracing-a-dependency-in-a-linked-worktree)
 
 ## Flow graph
 
@@ -38,50 +37,27 @@ the local task tracker. The workflow invokes only the skills needed for the curr
 
 Each Shmitty skill accepts direct use. The graph shows the skill handoffs in the project workflow.
 
-## Workspace artifacts
+## Tracing a dependency in a linked worktree
 
-A **workspace root** is a directory other than `${HOME}` that contains `.agents/` and every project
-in one agent workspace. A symbolic link at `${HOME}/.agents/workspaces/<workspace-name>` identifies
-the root and provides a stable navigation entry. A **project root** is the root of a Git repository
-at or below that workspace root. A workspace can contain multiple projects, and a project can start
-at the workspace root.
+A project check fails after a tool update. Which executable did the check use?
 
-The workspace contains one knowledge tree, one task-document directory, and one worktree parent.
-Each project is a Git repository.
+1. **Find the checkout.** Read the [client context](context-for-filesystem.md) and check
+   `git rev-parse --show-toplevel`. Inspect the failing revision's manifest and lockfile
+   there. The main checkout can contain different requirements.
+2. **Recover the check.** Use [Context for a task](context-for-task.md) to find
+   the plan, the failing command and any recorded output. Follow the linked
+   [design decision](agentic-development-design-implementation.md) if the reason for a version constraint is unclear.
+3. **Select the evidence.** Pass the workspace's `.agents/knowledge` directory as
+   [the knowledge root](knowledge-tree.md#tree-selection-and-policy). Use
+   [Research and evidence gathering](research-and-evidence-gathering.md) to find the host entry guide.
+4. **Identify the provider.** Follow [Context for the host](context-for-host.md) in the
+   environment that ran the check. Compare executable resolution, version and package ownership
+   there with the project constraint. An installed version alone cannot identify which copy ran.
+5. **Check the result.** If the provider needs to change, use
+   [Context for system installs](context-for-system-installs.md) within the authorized scope. If the
+   project needs to change, use [Context for projects](context-for-projects.md).
+   Repeat the original check in the same environment.
 
-```text
-${HOME}/.agents/workspaces/
-└── <workspace-name> ─────────────► {workspace-root}/
-                                     ├── .agents/
-                                     │   ├── knowledge/   shared knowledge tree
-                                     │   └── tasks/       shared task documents
-                                     ├── worktrees/       planned-work Git worktrees
-                                     ├── {project-a}/
-                                     │   └── .git/
-                                     └── {project-b}/
-                                         └── .git/
-```
-
-Project-specific knowledge uses a topic named for the project inside
-`{workspace-root}/.agents/knowledge`. Shared concepts and references can connect every project in
-the workspace. When the workspace root is also a project root, its `.git/info/exclude` contains
-`/worktrees/`.
-
-## Project workflow
-
-1. `shmitty-project-manager` resolves a registered workspace link, then verifies Git repositories at
-   or below that workspace root.
-2. `shmitty-project-manager` selects one local ticket as the session unit. Planned work gets a task
-   branch and a worktree under `{workspace-root}/worktrees/`; tracked ad hoc work uses the current
-   working branch.
-3. `shmitty-brainstorming` converts a rough idea into a local-tracker-backed idea model when design
-   work remains. The externally selected tracker supplies its item and task-document operations. The
-   initial session forms the idea model and its child tickets. Later sessions work one child ticket
-   at a time.
-4. `shmitty-research` answers factual questions. `shmitty-knowledge` supplies existing evidence
-   before research and stores durable findings after research.
-5. `shmitty-version-control` performs the work and records progress commits on the selected branch.
-   `shmitty-project-manager` rebases and consolidates completed local-tracker work.
-6. `shmitty-knowledge` retains reusable outcomes in the shared workspace tree. Shared task documents
-   retain project-specific plan and design context.
-7. `shmitty-relay` records the session unit, state, artifacts, and next ticket for a fresh session.
+Keep the observed path, version and check result with the task. If the investigation establishes
+a reusable inspection procedure, record its supporting evidence and
+[validate the knowledge tree](knowledge-tree.md#validation-and-publication).

@@ -10,6 +10,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from .document import DocumentCache, load_document
 from .index_format import (
+    PARSER_FORMAT,
     DependencyKey,
     ExtractedLink,
     KnowledgeIndex,
@@ -19,7 +20,6 @@ from .index_format import (
 )
 from .paths import markdown_targets, resolve_internal
 
-PARSER_FORMAT = "knowledge-markdown/1"
 SOURCE_SUFFIXES = frozenset({".md", ".ttl"})
 SUPPORT_INDEXES = frozenset({"index.md", "sources/index.md", "tools/index.md"})
 
@@ -56,7 +56,8 @@ def build_catalog(
     its content hash and parser format match. A reused record receives its
     current path so a byte-identical move does not require Markdown parsing.
     Only new or changed Markdown documents are requested from the shared
-    command-scoped document cache.
+    command-scoped document cache. Equivalent inputs produce identical records.
+    Track semantic changes independently of edits to unrelated prose.
 
     Args:
         root: Knowledge tree root.
@@ -293,17 +294,11 @@ def _parse_markdown(
     links = tuple(
         ExtractedLink(target, origin)
         for origin, text in (("body", document.body), ("contents", document.contents))
-        for target in markdown_targets(
-            text,
-            document.body + "\n" + document.contents,
-        )
+        for target in markdown_targets(text)
     )
     structural_targets = []
     if document.path.name == "index.md":
-        for target in markdown_targets(
-            document.contents,
-            document.body + "\n" + document.contents,
-        ):
+        for target in markdown_targets(document.contents):
             resolved = resolve_internal(root, document.path, target)
             if resolved is not None:
                 structural_targets.append(resolved.relative_to(root).as_posix())

@@ -17,7 +17,11 @@ def _contains(root: Path, candidate: Path) -> bool:
 
 
 def find_workspace(cwd: Path, home: Path) -> Path | None:
-    """Return the deepest registered workspace that contains ``cwd``."""
+    """Return the deepest registered workspace containing ``cwd``.
+
+    Return None for a missing or empty registry or no match. Propagate
+    other registry inspection errors.
+    """
     normalized_cwd = Path(os.path.abspath(cwd))
     registry = Path(os.path.abspath(home)) / ".agents" / "workspaces"
     try:
@@ -88,7 +92,12 @@ def find_project(cwd: Path) -> tuple[Path, str] | None:
 
 
 def format_context(cwd: Path, home: Path) -> str:
-    """Return registered workspace and Git project guidance for ``cwd``."""
+    """Return literal workspace and project blocks separated by a blank line.
+
+    Omit missing blocks and the final newline. Use "This is the main checkout."
+    for the main checkout and "This is a linked worktree." with version control
+    guidance for a linked worktree.
+    """
     blocks = []
     workspace = find_workspace(cwd, home)
     if workspace is not None:

@@ -73,6 +73,8 @@ def build_semantic_graph(
     relationships between named individuals. Structural links and table-of-
     contents entries supply containment only and create no edge. Domain and
     range compatibility without a link or fact creates no edge.
+    Individual facts without an originating link connect their authoritative
+    indexes. Preserve actual endpoints when a Markdown link supplies evidence.
 
     Args:
         root: Knowledge tree root.
@@ -94,7 +96,7 @@ def build_semantic_graph(
         if record.document_type in CONSUMABLE_TYPES
     }
     terms_by_concept, individuals = _concept_terms(root, records)
-    owners = {term: next(iter(paths)) for term, paths in individuals.items() if len(paths) == 1}
+    owners = _owners(individuals)
     edges: Set[SemanticEdge] = set()
     _add_authored_links(root, catalog, document_types, edges)
     for record in sorted(records, key=lambda item: item.key):
@@ -184,8 +186,10 @@ def _add_pair_facts(
     for fact in record.facts:
         if not _usable_fact(fact):
             continue
-        if fact.link:
-            for edge_source, edge_target in _attributions(root, fact.link):
+        if fact.links:
+            for link_source, link_target in fact.links:
+                edge_source = (root / link_source).resolve()
+                edge_target = (root / link_target).resolve()
                 if edge_source != edge_target:
                     edges.add(_fact_edge(fact, edge_source, edge_target))
             continue
@@ -220,7 +224,7 @@ def _add_intrinsic_facts(
     edges: Set[SemanticEdge],
 ) -> None:
     for fact in record.facts:
-        if fact.link or not _usable_fact(fact):
+        if fact.links or not _usable_fact(fact):
             continue
         source = owners.get(fact.subject)
         target = owners.get(fact.object)
@@ -247,22 +251,23 @@ def _fact_edge(
     )
 
 
-def _attributions(
-    root: Path,
-    link: str,
-) -> Tuple[Tuple[Path, Path], ...]:
-    result = []
-    for attribution in link.split(", "):
-        source, separator, target = attribution.partition(" -> ")
-        if not separator:
+def _owners(individuals: Mapping[str, Set[Path]]) -> Mapping[str, Path]:
+    """Resolve each individual term to its authoritative owning document.
+
+    A single documented file owns the term. Files of an individual topic
+    share one individual; the topic's ``index.md`` owns it as the
+    authoritative classification. An individual tagged by several documents
+    without one topic index has no owner and supplies no document edge.
+    """
+    owners: Dict[str, Path] = {}
+    for term, paths in individuals.items():
+        if len(paths) == 1:
+            owners[term] = next(iter(paths))
             continue
-        result.append(
-            (
-                (root / source.lstrip("/")).resolve(),
-                (root / target.lstrip("/")).resolve(),
-            )
-        )
-    return tuple(sorted(set(result)))
+        indexes = sorted(path for path in paths if path.name == "index.md")
+        if len(indexes) == 1:
+            owners[term] = indexes[0]
+    return owners
 
 
 def _kinds(kind: str) -> Tuple[str, ...]:

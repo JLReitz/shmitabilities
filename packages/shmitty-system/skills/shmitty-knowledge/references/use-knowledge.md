@@ -1,8 +1,7 @@
 # Use knowledge
 
-1. Find the tree root. Run complete-tree validation when `index.json` is missing or an operation reports a stale fingerprint.
-2. Read its `index.md` and the indexes on the path to the requested topic.
-3. Read from knowledge with [knowledge-cli](./knowledge-cli.md) for the smallest relevant concept set.
-4. Distinguish sourced claims from analysis by checking each claim's citation support and the cited Reference bodies.
-5. Report knowledge gaps from `ontology requirements` rows with an empty `link`, and quote each property's `rdfs:comment`. [Add knowledge](./add-knowledge.md) to fill them through research when approval is granted.
-6. Use the [sanctioned-execution procedure](./sanctioned-executions.md) when a claim requires reproduced evidence. Treat its runtime artifacts as ephemeral evidence.
+1. Read root navigation and search by subject, tags, type and subtype. Follow relevant terms and connections if the first search misses the subject.
+2. Read the smallest relevant document set with its ancestor context. Request an index explicitly for its contents.
+3. Trace claims to the cited Reference bodies. Separate source statements, analysis and conflicting positions. Use [sanctioned execution](sanctioned-executions.md) when evidence requires reproduction. Keep runtime artifacts ephemeral.
+4. Inspect relevant requirements, including those owned by the Subject Concept. Report gaps with empty links and quote the property comments. Distinguish an empty search from an explicit unanswered question.
+5. Answer with supported findings and limits. When research is approved, [develop knowledge](develop-knowledge.md) from the results.

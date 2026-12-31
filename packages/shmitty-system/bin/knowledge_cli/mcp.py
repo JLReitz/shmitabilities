@@ -26,10 +26,10 @@ PROTOCOL_VERSION = "2025-11-25"
 def _schema(
     properties: Dict[str, Dict[str, Any]], required=()
 ) -> Dict[str, Any]:
+    # Unknown input fields are permitted so compatible clients can extend calls.
     result = {
         "type": "object",
         "properties": properties,
-        "additionalProperties": False,
     }
     if required:
         result["required"] = list(required)
@@ -42,7 +42,10 @@ AS_OF = {"type": "string", "minLength": 1}
 TOOLS = (
     {
         "name": "knowledge_validate",
-        "description": "Validate the complete tree and publish its index.",
+        "description": (
+            "Validate the complete tree and publish its index. This can "
+            "replace the previously published index.json."
+        ),
         "inputSchema": _schema({"root": ROOT}),
     },
     {
@@ -117,7 +120,7 @@ TOOLS = (
 for _tool in TOOLS:
     _tool["annotations"] = {
         "readOnlyHint": _tool["name"] != "knowledge_validate",
-        "destructiveHint": False,
+        "destructiveHint": _tool["name"] == "knowledge_validate",
         "idempotentHint": True,
         "openWorldHint": False,
     }
@@ -137,7 +140,7 @@ class RequestState:
 
 
 class Server:
-    """Serve concurrent read-only knowledge calls over standard I/O."""
+    """Serve concurrent knowledge calls including index publication over standard I/O."""
 
     def __init__(self):
         self._write_lock = threading.Lock()
@@ -163,14 +166,20 @@ class Server:
         method = message.get("method")
         params = message.get("params", {})
         if "id" in message and (
-            isinstance(request_id, bool)
-            or not isinstance(request_id, (str, int, type(None)))
+            request_id is None
+            or isinstance(request_id, bool)
+            or not isinstance(request_id, (str, int))
         ):
+            # The base protocol forbids null request IDs; respond with a null ID.
             self._error(None, -32600, "Invalid Request")
             return
-        if not isinstance(method, str) or not isinstance(params, dict):
+        if not isinstance(method, str):
             if "id" in message:
-                self._error(request_id, -32600, "Invalid Request")
+                self._error(None, -32600, "Invalid Request")
+            return
+        if not isinstance(params, dict):
+            if "id" in message:
+                self._error(request_id, -32602, "params: expected object")
             return
         if method == "notifications/initialized":
             return
@@ -202,15 +211,22 @@ class Server:
 
     def _start_call(self, request_id: Any, params: Dict[str, Any]) -> None:
         name = params.get("name")
-        arguments = params.get("arguments", {})
         tools = {tool["name"]: tool for tool in TOOLS}
         if not isinstance(name, str) or name not in tools:
-            self._error(request_id, -32601, "Method not found")
+            self._error(request_id, -32602, "Invalid params: unknown tool name")
+            return
+        arguments = params.get("arguments", {})
+        if not isinstance(arguments, dict):
+            self._error(request_id, -32602, "Invalid params: arguments: expected object")
             return
         try:
             self._validate(arguments, tools[name]["inputSchema"])
         except InvalidArguments as exc:
-            self._error(request_id, -32602, str(exc))
+            # Known tool input rejection produces a tool error.
+            self._result(request_id, {
+                "content": [{"type": "text", "text": f"{name}: {exc}"}],
+                "isError": True,
+            })
             return
         state = RequestState()
         with self._state_lock:
@@ -323,8 +339,9 @@ class Server:
                     raise InvalidArguments(
                         f"{path}: missing required field: {required}"
                     )
-            for key, child in value.items():
-                Server._validate(child, properties[key], f"{path}.{key}")
+            for key, child_schema in properties.items():
+                if key in value:
+                    Server._validate(value[key], child_schema, f"{path}.{key}")
             return
         if expected == "array":
             if not isinstance(value, list):
@@ -364,5 +381,15 @@ class Server:
 
 
 def serve() -> int:
-    """Run the packaged MCP server until its standard input closes."""
+    """Serve MCP 2025-11-25 until stdin closes and return the process status.
+
+    Negotiate this version even for an unsupported client proposal. Transport
+    UTF-8 JSON-RPC messages one per line. Invalid requests (including null
+    IDs), unknown methods and invalid parameters use -32600, -32601 and
+    -32602 respectively. Unknown tool names are invalid parameters.
+    Recognized tool input and execution failures return actionable text
+    with isError true. Completed reports return text with isError absent
+    or false, including invalid findings. Only validation may replace the
+    index and advertises destructiveHint true. Indexed tools are read-only.
+    """
     return Server().serve()

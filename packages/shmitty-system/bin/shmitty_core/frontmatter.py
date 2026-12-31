@@ -53,7 +53,11 @@ def split_frontmatter(
     path: Path,
     error_type: type[ShmittyError] = ShmittyError,
 ) -> Frontmatter:
-    """Parse one Markdown string that starts with YAML frontmatter."""
+    """Parse YAML metadata and preserve the remaining body.
+
+    Report duplicate string keys within each mapping. Callers validating
+    knowledge documents must reject duplicates regardless of the value kept.
+    """
     lines = text.splitlines(keepends=True)
     if (not lines) or (lines[0].strip() != "---"):
         raise error_type(f"{path}: missing YAML frontmatter")

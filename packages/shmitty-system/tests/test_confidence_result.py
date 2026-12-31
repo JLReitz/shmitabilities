@@ -8,10 +8,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
-import knowledge_cli.confidence as confidence_module
 from knowledge_cli.catalog import PARSER_FORMAT, build_catalog
 from knowledge_cli.confidence import evaluate_confidence
-from knowledge_cli.document import DocumentCache
 from knowledge_cli.index_format import (
     INDEX_FORMAT,
     DocumentRecord,
@@ -334,53 +332,6 @@ def test_reused_scores_are_not_recomputed(knowledge_root):
     assert set(result.scores.values()) == {0.125}
 
 
-def test_one_evaluation_per_concept(knowledge_root, monkeypatch):
-    calls = []
-    original = confidence_module.citation_coverage
-
-    def counting(path, terms, reference_tags):
-        calls.append(Path(path).resolve())
-        return original(path, terms, reference_tags)
-
-    monkeypatch.setattr(confidence_module, "citation_coverage", counting)
-
-    result = _evaluate(knowledge_root)
-
-    assert sorted(calls) == sorted(result.rebuilt)
-    assert len(calls) == len(set(calls))
-
-
-def test_confidence_never_requests_a_parsed_document(knowledge_root, monkeypatch):
-    cache = DocumentCache()
-    catalog = build_catalog(knowledge_root, document_cache=cache)
-    graph = build_semantic_graph(knowledge_root, catalog, None)
-
-    def unexpected(path):
-        raise AssertionError(f"confidence parsed a document: {path}")
-
-    monkeypatch.setattr(cache, "document", unexpected)
-
-    result = evaluate_confidence(knowledge_root, catalog, graph)
-
-    concepts = sum(record.document_type == "Concept" for record in catalog.documents.values())
-    assert result.errors == {}
-    assert len(result.scores) == concepts
-
-
-def test_failed_concept_and_dependent_remain_errors(knowledge_root):
-    previous = _previous(knowledge_root)
-    _break_a_terms(knowledge_root)
-
-    selective = _evaluate(knowledge_root, previous)
-    cold = _evaluate(knowledge_root)
-
-    assert selective.errors == cold.errors
-    assert (knowledge_root / "topic/a.md").resolve() in selective.errors
-    assert (knowledge_root / "topic/index.md").resolve() in selective.errors
-    assert (knowledge_root / "topic/a.md").resolve() not in selective.scores
-    assert "at least one term tag is required" in selective.errors[(knowledge_root / "topic/a.md").resolve()]
-
-
 @pytest.fixture
 def cycle_root(tmp_path):
     root = tmp_path / "cycle"
@@ -424,17 +375,29 @@ def test_cycle_change_rebuilds_every_cycle_member(cycle_root):
     assert selective.reused == ((cycle_root / "topic/index.md").resolve(),)
 
 
-def test_cycle_scoring_evaluates_each_concept_once(cycle_root, monkeypatch):
-    calls = []
-    original = confidence_module.citation_coverage
+def test_failure_excludes_dependent_scores_only(knowledge_root):
+    previous = _previous(knowledge_root)
+    _break_a_terms(knowledge_root)
+    affected = {knowledge_root / "topic" / name for name in ("a.md", "index.md")}
 
-    def counting(path, terms, reference_tags):
-        calls.append(Path(path).resolve())
-        return original(path, terms, reference_tags)
+    selective = _evaluate(knowledge_root, previous)
+    cold = _evaluate(knowledge_root)
 
-    monkeypatch.setattr(confidence_module, "citation_coverage", counting)
+    assert set(selective.errors) == set(cold.errors) == affected
+    assert selective.scores == cold.scores
+    assert affected.isdisjoint(selective.scores)
+    assert knowledge_root / "topic/b.md" in selective.scores
 
-    result = _evaluate(cycle_root)
 
-    assert sorted(calls) == sorted(result.rebuilt)
-    assert len(calls) == len(set(calls)) == 3
+def test_confidence_uses_loaded_inputs_after_sources_become_unavailable(knowledge_root):
+    catalog = build_catalog(knowledge_root)
+    graph = build_semantic_graph(knowledge_root, catalog, None)
+    expected = evaluate_confidence(knowledge_root, catalog, graph)
+    assert expected.scores and not expected.errors
+    path = knowledge_root / "topic/a.md"
+    path.rename(path.with_suffix(".offline"))
+
+    result = evaluate_confidence(knowledge_root, catalog, graph)
+
+    assert result.scores == expected.scores
+    assert not result.errors

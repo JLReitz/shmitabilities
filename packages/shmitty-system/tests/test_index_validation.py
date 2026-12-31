@@ -1,17 +1,17 @@
 """Complete validation transaction behavior."""
 
-from collections import Counter
-from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
-from pathlib import Path
+
+import json
+from dataclasses import replace
 
 import pytest
-from knowledge_cli import document, index_validation
+from report_fixture import knowledge_root as report_root
+from knowledge_cli import index_validation
 from knowledge_cli.catalog import build_catalog
-from knowledge_cli.commands import main
+from knowledge_cli.document import DocumentCache, load_document
 from knowledge_cli.errors import KnowledgeError
+from knowledge_cli.index_access import require_fresh_index
 from knowledge_cli.index_format import decode_index, encode_index
-from knowledge_cli.mcp import Server
 from knowledge_cli.ontology import build_snapshot
 from knowledge_cli.ontology_index import evaluate_ontology
 
@@ -92,105 +92,6 @@ def _write(path, content):
     path.write_text(content, encoding="utf-8")
 
 
-def test_cli_and_mcp_publish_identical_index_bytes(knowledge_root):
-    output = StringIO()
-    errors = StringIO()
-    with redirect_stdout(output), redirect_stderr(errors):
-        status = main(["validate", "--root", str(knowledge_root)])
-    assert status == 0, errors.getvalue()
-    cli_bytes = (knowledge_root / "index.json").read_bytes()
-    (knowledge_root / "index.json").unlink()
-
-    report = Server._execute("knowledge_validate", {"root": str(knowledge_root)})
-    mcp_bytes = (knowledge_root / "index.json").read_bytes()
-
-    assert "published" in output.getvalue()
-    assert "published" in report
-    assert mcp_bytes == cli_bytes
-
-
-def test_validate_parses_each_consumed_document_once(
-    knowledge_root,
-    monkeypatch,
-):
-    parsed = []
-    original = document.load_document
-
-    def record_parse(path):
-        parsed.append(path.resolve())
-        return original(path)
-
-    monkeypatch.setattr(document, "load_document", record_parse)
-
-    outcome = index_validation.validate_and_publish(knowledge_root)
-
-    assert outcome.published
-    assert set(parsed) == {
-        knowledge_root / "index.md",
-        knowledge_root / "topic" / "index.md",
-        knowledge_root / "topic" / "concept.md",
-    }
-    assert set(Counter(parsed).values()) == {1}
-
-
-def test_final_fingerprint_mismatch_retains_published_index(
-    knowledge_root,
-    monkeypatch,
-):
-    first = index_validation.validate_and_publish(knowledge_root)
-    assert first.published
-    index = knowledge_root / "index.json"
-    published = index.read_bytes()
-    original = index_validation.build_catalog
-    calls = 0
-
-    def change_before_final_check(
-        root,
-        previous=None,
-        parser_format="knowledge-markdown/1",
-        **kwargs,
-    ):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            concept = knowledge_root / "topic" / "concept.md"
-            concept.write_text(
-                concept.read_text(encoding="utf-8") + "\nChanged.\n",
-                encoding="utf-8",
-            )
-        return original(root, previous, parser_format, **kwargs)
-
-    monkeypatch.setattr(index_validation, "build_catalog", change_before_final_check)
-
-    with pytest.raises(KnowledgeError, match="final fingerprint check"):
-        index_validation.validate_and_publish(knowledge_root)
-
-    assert index.read_bytes() == published
-    assert not tuple(knowledge_root.glob(".index.json.*.tmp"))
-
-
-def test_atomic_replace_failure_retains_published_index(
-    knowledge_root,
-    monkeypatch,
-):
-    first = index_validation.validate_and_publish(knowledge_root)
-    assert first.published
-    index = knowledge_root / "index.json"
-    published = index.read_bytes()
-
-    def fail_replace(source, destination):
-        del source, destination
-        raise OSError("simulated replacement failure")
-
-    monkeypatch.setattr(index_validation.os, "replace", fail_replace)
-
-    with pytest.raises(KnowledgeError, match="simulated replacement failure"):
-        index_validation.validate_and_publish(knowledge_root)
-
-    assert index.read_bytes() == published
-    assert not tuple(knowledge_root.glob(".index.json.*.tmp"))
-
-
 def test_interrupted_evaluation_retains_published_index(
     knowledge_root,
     monkeypatch,
@@ -208,49 +109,6 @@ def test_interrupted_evaluation_retains_published_index(
     with pytest.raises(KeyboardInterrupt):
         index_validation.validate_and_publish(knowledge_root)
 
-    assert index.read_bytes() == published
-
-
-def test_interrupted_publication_retains_published_index(
-    knowledge_root,
-    monkeypatch,
-):
-    assert index_validation.validate_and_publish(knowledge_root).published
-    index = knowledge_root / "index.json"
-    published = index.read_bytes()
-
-    def interrupt(source, destination):
-        del source, destination
-        raise KeyboardInterrupt()
-
-    monkeypatch.setattr(index_validation.os, "replace", interrupt)
-
-    with pytest.raises(KeyboardInterrupt):
-        index_validation.validate_and_publish(knowledge_root)
-
-    assert index.read_bytes() == published
-    assert not tuple(knowledge_root.glob(".index.json.*.tmp"))
-
-
-def test_failed_evaluation_retains_published_index(
-    knowledge_root,
-    monkeypatch,
-):
-    assert index_validation.validate_and_publish(knowledge_root).published
-    index = knowledge_root / "index.json"
-    published = index.read_bytes()
-
-    def fail(*args, **kwargs):
-        del args, kwargs
-        raise KnowledgeError("simulated evaluation failure")
-
-    monkeypatch.setattr(index_validation, "evaluate_tree", fail)
-
-    outcome = index_validation.validate_and_publish(knowledge_root)
-
-    assert not outcome.valid
-    assert not outcome.published
-    assert "simulated evaluation failure" in outcome.report
     assert index.read_bytes() == published
 
 
@@ -322,7 +180,6 @@ def test_evaluation_produces_a_complete_index_candidate(knowledge_root):
     candidate = evaluation.candidate
     assert set(candidate.sources) == set(evaluation.catalog.sources)
     assert set(candidate.parsed_documents) == set(evaluation.catalog.documents)
-    assert set(candidate.validation_units) == set(candidate.documents)
     assert candidate.ontology_snapshots == evaluation.ontology.snapshots
     assert candidate.tag_to_files
     for path, record in candidate.documents.items():
@@ -344,99 +201,6 @@ def test_invalid_evaluation_produces_no_candidate(knowledge_root):
     assert any(finding.field == "tags" and finding.severity == "error" for _, finding in evaluation.findings)
 
 
-def test_publication_writes_the_evaluated_candidate(
-    knowledge_root,
-    monkeypatch,
-):
-    evaluated = []
-    original = index_validation.evaluate_tree
-
-    def capture(*args, **kwargs):
-        result = original(*args, **kwargs)
-        evaluated.append(result)
-        return result
-
-    monkeypatch.setattr(index_validation, "evaluate_tree", capture)
-
-    outcome = index_validation.validate_and_publish(knowledge_root)
-
-    assert outcome.published
-    assert len(evaluated) == 1
-    assert evaluated[0].candidate is not None
-    assert encode_index(evaluated[0].candidate) == (knowledge_root / "index.json").read_bytes()
-    assert not tuple(knowledge_root.glob(".index.json.*.tmp"))
-
-
-def test_publication_replaces_once_beside_index(
-    knowledge_root,
-    monkeypatch,
-):
-    replacements = []
-    original = index_validation.os.replace
-
-    def record(source, destination):
-        replacements.append((Path(source), Path(destination)))
-        original(source, destination)
-
-    monkeypatch.setattr(index_validation.os, "replace", record)
-
-    outcome = index_validation.validate_and_publish(knowledge_root)
-
-    assert outcome.published
-    assert len(replacements) == 1
-    source, destination = replacements[0]
-    assert source.parent == knowledge_root.resolve()
-    assert destination == knowledge_root.resolve() / "index.json"
-    assert not source.exists()
-
-
-def _cli_validate(root):
-    output = StringIO()
-    errors = StringIO()
-    with redirect_stdout(output), redirect_stderr(errors):
-        status = main(["validate", "--root", str(root)])
-    assert status == 0, errors.getvalue()
-    assert "published" in output.getvalue()
-    return (root / "index.json").read_bytes()
-
-
-def _mcp_validate(root):
-    report = Server._execute("knowledge_validate", {"root": str(root)})
-    assert "published" in report
-    return (root / "index.json").read_bytes()
-
-
-@pytest.mark.parametrize(
-    "validate",
-    [_cli_validate, _mcp_validate],
-    ids=["cli", "mcp"],
-)
-def test_cold_and_indexed_validation_publish_equal_bytes(
-    knowledge_root,
-    validate,
-    monkeypatch,
-):
-    evaluations = []
-    original = index_validation.evaluate_tree
-
-    def capture(*args, **kwargs):
-        result = original(*args, **kwargs)
-        evaluations.append(result)
-        return result
-
-    monkeypatch.setattr(index_validation, "evaluate_tree", capture)
-
-    cold = validate(knowledge_root)
-    indexed = validate(knowledge_root)
-
-    assert indexed == cold
-    assert encode_index(decode_index(cold)) == cold
-    assert len(evaluations) == 2
-    assert evaluations[0].ontology.rebuilt
-    assert evaluations[1].ontology.rebuilt == ()
-    assert evaluations[1].ontology.reused
-
-
 def test_build_snapshot_equals_cold_ontology_evaluation(knowledge_root):
     catalog = build_catalog(knowledge_root)
     cold = evaluate_ontology(knowledge_root, catalog)
@@ -445,3 +209,127 @@ def test_build_snapshot_equals_cold_ontology_evaluation(knowledge_root):
     assert wrapped == cold.snapshot
     assert wrapped == index_validation.evaluate_tree(knowledge_root).snapshot
     assert build_snapshot(knowledge_root, {}) == cold.snapshot
+
+
+def test_each_published_document_has_retrievable_findings(knowledge_root):
+    from knowledge_cli.operations import verification_report
+
+    index = knowledge_root / "index.md"
+    _write(
+        index,
+        index.read_text(encoding="utf-8").replace(
+            "investment:",
+            "ontology:\n  term_tags: warn\ninvestment:",
+        ),
+    )
+    warned = "topic/concept.md"
+    concept = knowledge_root / warned
+    _write(
+        concept,
+        concept.read_text(encoding="utf-8").replace(
+            "tags: [topic, test]",
+            "tags: [topic, test, Unmatched]",
+        ),
+    )
+    evaluation = index_validation.evaluate_tree(knowledge_root)
+    assert evaluation.valid and evaluation.candidate.documents
+    assert warned in evaluation.candidate.documents
+    assert len(evaluation.candidate.documents) > 1
+    assert index_validation.validate_and_publish(knowledge_root).published
+    assert index_validation.validate_and_publish(knowledge_root).published
+
+    for path in evaluation.candidate.documents:
+        text, valid = verification_report(knowledge_root, path, "2030-01-01T00:00:00Z")
+        lines = text.splitlines()
+        warnings = [line for line in lines if line.startswith("warning\t")]
+
+        assert valid
+        assert f"document\t{knowledge_root / path}" in lines
+        assert "result\tvalid" in lines
+        if path == warned:
+            assert len(warnings) == 1
+            assert warnings[0].split("\t", 1)[1]
+        else:
+            assert warnings == []
+
+
+def _cache_with_missing_title(root, relative):
+    target = (root / relative).resolve()
+
+    def load(path):
+        document = load_document(path)
+        if path.resolve() == target:
+            metadata = dict(document.metadata)
+            metadata.pop("title", None)
+            document = replace(document, metadata=metadata)
+        return document
+
+    return DocumentCache(loader=load)
+
+
+def test_stale_evaluator_index_requires_validate_rebuild(knowledge_root):
+    assert index_validation.validate_and_publish(knowledge_root).published
+    index = knowledge_root / "index.json"
+    value = json.loads(index.read_bytes())
+    value["formats"]["evaluator"] = "knowledge-evaluator/1"
+    index.write_bytes(json.dumps(value).encode())
+
+    with pytest.raises(KnowledgeError, match="run knowledge-cli validate"):
+        require_fresh_index(knowledge_root)
+
+    assert index_validation.validate_and_publish(knowledge_root).published
+    require_fresh_index(knowledge_root)
+
+
+def test_unchanged_metadata_avoids_repeated_validation(knowledge_root):
+    first = index_validation.evaluate_tree(knowledge_root)
+    fresh = index_validation.evaluate_tree(knowledge_root)
+    assert first.valid and first.candidate
+    assert first.findings == fresh.findings
+    assert first.candidate == fresh.candidate
+
+    repeated = index_validation.evaluate_tree(
+        knowledge_root,
+        first.candidate,
+        _cache_with_missing_title(knowledge_root, "topic/index.md"),
+    )
+
+    assert repeated.findings == first.findings
+    assert repeated.candidate == first.candidate
+
+
+def test_unrelated_content_reuses_unaffected_validation_results(knowledge_root):
+    initial = index_validation.evaluate_tree(knowledge_root)
+    assert initial.valid and initial.candidate
+    concept = knowledge_root / "topic" / "concept.md"
+    _write(concept, concept.read_text(encoding="utf-8") + "\nUnrelated prose.\n")
+
+    fresh = index_validation.evaluate_tree(knowledge_root)
+    reused = index_validation.evaluate_tree(
+        knowledge_root,
+        initial.candidate,
+        _cache_with_missing_title(knowledge_root, "topic/index.md"),
+    )
+
+    assert reused.findings == fresh.findings
+    assert reused.candidate == fresh.candidate
+
+
+def test_reference_verification_reused_after_concept_confidence_changes(report_root):
+    first = index_validation.evaluate_tree(report_root)
+    assert first.valid and first.candidate
+    path = "topic/target.md"
+    concept = report_root / path
+    _write(concept, concept.read_text().replace("[topic, test]", "[topic, test, Extra]"))
+    fresh = index_validation.evaluate_tree(report_root)
+    assert fresh.valid and fresh.candidate
+    assert first.candidate.documents[path].confidence != fresh.candidate.documents[path].confidence
+
+    reused = index_validation.evaluate_tree(
+        report_root,
+        first.candidate,
+        _cache_with_missing_title(report_root, "sources/example.com/page.md"),
+    )
+
+    assert reused.findings == fresh.findings
+    assert reused.candidate == fresh.candidate

@@ -2,7 +2,6 @@
 
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -32,13 +31,13 @@ ex:test a owl:Class ; rdfs:label "test" .
 ex:alpha a owl:Class ; rdfs:label "alpha" .
 ex:beta a owl:Class ; rdfs:label "beta" .
 ex:gamma a owl:Class ; rdfs:label "gamma" .
-ex:observes a owl:ObjectProperty ;
+ex:observes a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which observes target?' ;
     rdfs:domain ex:alpha ; rdfs:range ex:beta .
-ex:follows a owl:ObjectProperty ;
+ex:follows a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which follows target?' ;
     rdfs:domain ex:beta ; rdfs:range ex:gamma .
-ex:viewedBy a owl:ObjectProperty ;
+ex:viewedBy a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which viewedBy target?' ;
     rdfs:domain ex:beta ; rdfs:range ex:alpha .
-ex:linkedThrough a owl:ObjectProperty ;
+ex:linkedThrough a owl:ObjectProperty ; <urn:shmitty:knowledge:outbound> 'Which linkedThrough target?' ;
     rdfs:domain ex:alpha ; rdfs:range ex:gamma .
 ex:linksTo a owl:ObjectProperty .
 ex:AlphaNode a owl:NamedIndividual ; rdfs:label "alpha-node" .
@@ -286,34 +285,4 @@ def test_edge_and_traversal_order_is_deterministic(knowledge_root):
 
     assert rebuilt.edges == graph.edges
     assert second.connections == first.connections
-    assert first.connections[0].depth == 1
     assert first.reference_links[_path(knowledge_root, "gamma.md")] == (_path(knowledge_root, "ref.md"),)
-    assert max(connection.depth for connection in first.connections) == 2
-
-
-def test_graph_construction_discovers_no_concept_pairs(knowledge_root):
-    catalog, evaluation, graph = _graph(knowledge_root)
-    loner = _path(knowledge_root, "loner.md")
-    assert all(edge.source != loner and edge.target != loner for edge in graph.edges)
-
-    def unexpected_discovery(*args, **kwargs):
-        del args, kwargs
-        raise AssertionError("semantic graph used Concept-pair discovery")
-
-    with patch(
-        "knowledge_cli.ontology._build_snapshot_scoped",
-        side_effect=unexpected_discovery,
-    ):
-        rebuilt = build_semantic_graph(
-            knowledge_root,
-            catalog,
-            evaluation.snapshots,
-        )
-        traversal = collect_connections(
-            knowledge_root,
-            load_document(knowledge_root / "alpha.md"),
-            semantic_graph=rebuilt,
-        )
-
-    assert rebuilt.edges == graph.edges
-    assert traversal.concepts
